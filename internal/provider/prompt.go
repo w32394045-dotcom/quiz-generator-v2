@@ -68,6 +68,7 @@ func BuildUser(req *QuizRequest) string {
 	} else {
 		sb.WriteString("\n\n题目类型：" + typeDesc(req))
 	}
+	fmt.Fprintf(&sb, "\n\n输出数量硬约束：questions 数组长度必须严格等于 %d 道，id 从 1 连续编号；大短文类题型（完形填空、阅读理解等）1 道题 = 1 篇完整短文（短文和全部小题写在同一道题内），严禁把一篇短文拆成多道题。", req.QuestionCount)
 	sb.WriteString("\n\n请直接输出符合格式要求的 JSON。")
 	if req.SearchContext != "" {
 		sb.WriteString("\n\n以下是参考资料，题目内容可以引用其中的事实，并在对应题目的 source 字段标注来源标题：\n" + req.SearchContext)
