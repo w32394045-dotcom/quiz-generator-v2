@@ -46,7 +46,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化卷子存储失败: %v", err)
 	}
-	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers)
+	chats, err := store.NewChatStore(os.Getenv("QUIZ_SESSIONS_DIR"))
+	if err != nil {
+		log.Fatalf("初始化会话存储失败: %v", err)
+	}
+	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers, chats)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.HandleHealth)
@@ -60,6 +64,11 @@ func main() {
 	mux.HandleFunc("GET /api/papers", srv.HandlePapersList)
 	mux.HandleFunc("GET /api/papers/{id}", srv.HandlePaperGet)
 	mux.HandleFunc("DELETE /api/papers/{id}", srv.HandlePaperDelete)
+	mux.HandleFunc("POST /api/chat", srv.HandleChat)
+	mux.HandleFunc("GET /api/chat/sessions", srv.HandleChatSessionsList)
+	mux.HandleFunc("POST /api/chat/sessions", srv.HandleChatSessionSave)
+	mux.HandleFunc("GET /api/chat/sessions/{id}", srv.HandleChatSessionGet)
+	mux.HandleFunc("DELETE /api/chat/sessions/{id}", srv.HandleChatSessionDelete)
 
 	// Serve embedded web assets.
 	webSub, err := fs.Sub(webFS, "web")

@@ -44,6 +44,7 @@ type chatRequest struct {
 	Model           string        `json:"model"`
 	Messages        []chatMessage `json:"messages"`
 	Temperature     *float64      `json:"temperature,omitempty"`
+	TopP            *float64      `json:"top_p,omitempty"`
 	ResponseFormat  any           `json:"response_format,omitempty"`
 	MaxTokens       int           `json:"max_tokens,omitempty"`
 	Thinking        any           `json:"thinking,omitempty"`
@@ -139,37 +140,66 @@ func (p *openaiCompatible) GradeQuiz(ctx context.Context, req *GradeRequest) (*G
 // chat runs one turn of the chat-completions protocol and returns the text.
 // Streaming: 无总超时上限，由 readSSE 的 60s 活动检测判断模型是否卡死。
 func (p *openaiCompatible) chat(ctx context.Context, system, user string) (string, error) {
+	var sb strings.Builder
+	err := p.chatStream(ctx, []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}, true, p.cfg.Model, p.reasoning, nil, nil, func(d string) {
+		sb.WriteString(d)
+	})
+	if err != nil {
+		return "", err
+	}
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("%s: 返回内容为空", p.name)
+	}
+	return sb.String(), nil
+}
+
+// chatStream 发送流式 chat-completions 请求。
+// forceJSON=true 时带 response_format json_object（出题/批改用）；
+// false 用于自由聊天。无 max_tokens 上限。
+func (p *openaiCompatible) chatStream(ctx context.Context, msgs []chatMessage, forceJSON bool, model, reasoning string, temperature, topP *float64, onDelta func(string)) error {
 	if p.cfg.APIKey == "" {
-		return "", fmt.Errorf("%s API key 未配置", p.name)
+		return fmt.Errorf("%s API key 未配置", p.name)
+	}
+	if model == "" {
+		model = p.cfg.Model
 	}
 
 	body := chatRequest{
-		Model:          p.cfg.Model,
-		Messages:       []chatMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
-		ResponseFormat: map[string]string{"type": "json_object"},
-		// 不设 max_tokens：让模型用满输出上限，避免长试卷被截断
-		Stream: true,
+		Model:    model,
+		Messages: msgs,
+		Stream:   true,
+		TopP:     topP,
+	}
+	if forceJSON {
+		body.ResponseFormat = map[string]string{"type": "json_object"}
 	}
 	temp := 0.7
+	if temperature != nil {
+		temp = *temperature
+	}
 	body.Temperature = &temp
-	if p.reasoning != "" {
+	if reasoning != "" {
 		// DeepSeek thinking mode: sampling params are ignored server-side.
 		body.Temperature = nil
+		body.TopP = nil
 		body.Thinking = map[string]string{"type": "enabled"}
-		body.ReasoningEffort = p.reasoning
+		body.ReasoningEffort = reasoning
 	}
 
 	payload, _ := json.Marshal(body)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.BaseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
 
 	resp, err := p.http.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", p.name, err)
+		return fmt.Errorf("%s: %w", p.name, err)
 	}
 	defer resp.Body.Close()
 
@@ -180,30 +210,34 @@ func (p *openaiCompatible) chat(ctx context.Context, system, user string) (strin
 		if json.Unmarshal(data, &errResp) == nil && errResp.Error != nil {
 			msg = errResp.Error.Message
 		}
-		return "", fmt.Errorf("%s: HTTP %d: %s", p.name, resp.StatusCode, msg)
+		return fmt.Errorf("%s: HTTP %d: %s", p.name, resp.StatusCode, msg)
 	}
 
-	// 流式累积 content（思考模式的 reasoning_content 在 delta.reasoning_content 里，不需要）。
-	var sb strings.Builder
-	blocks := 0
-	if err := readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
+	return readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return nil // 忽略无法解析的块（如 usage 块）
 		}
 		if len(chunk.Choices) > 0 {
-			blocks++
-			sb.WriteString(chunk.Choices[0].Delta.Content)
-			if msg := chunk.Choices[0].Message; msg != nil {
-				sb.WriteString(msg.Content)
+			if onDelta != nil {
+				onDelta(chunk.Choices[0].Delta.Content)
+				if msg := chunk.Choices[0].Message; msg != nil {
+					onDelta(msg.Content)
+				}
 			}
 		}
 		return nil
-	}); err != nil {
-		return "", fmt.Errorf("%s: %w", p.name, err)
+	})
+}
+
+// ChatStream implements free-form streaming chat (no JSON enforcement).
+func (p *openaiCompatible) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
+	msgs := make([]chatMessage, 0, len(messages)+1)
+	if system != "" {
+		msgs = append(msgs, chatMessage{Role: "system", Content: system})
 	}
-	if sb.Len() == 0 {
-		return "", fmt.Errorf("%s: 返回内容为空（收到 %d 个数据块，全部没有 content；思考模式下 Flash 不支持 max 强度时会出现此现象）", p.name, blocks)
+	for _, m := range messages {
+		msgs = append(msgs, chatMessage{Role: m.Role, Content: m.Content})
 	}
-	return sb.String(), nil
+	return p.chatStream(ctx, msgs, false, opts.Model, opts.ReasoningEffort, opts.Temperature, opts.TopP, opts.OnDelta)
 }

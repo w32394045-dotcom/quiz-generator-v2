@@ -81,11 +81,29 @@ type GradeResponse struct {
 	Result GradeResult `json:"result"`
 }
 
+// ChatMessage is one chat message (free-form, no JSON enforcement).
+type ChatMessage struct {
+	Role    string `json:"role"` // system / user / assistant
+	Content string `json:"content"`
+}
+
+// ChatOptions carries chat-specific parameters. These are independent from
+// the quiz generator's settings — only the API key is shared.
+type ChatOptions struct {
+	Model           string   // 覆盖 config 的模型（空 = 用 config 默认）
+	ReasoningEffort string   // DeepSeek 思考强度（空 = 关闭）
+	Temperature     *float64 // nil = 0.7
+	TopP            *float64 // nil = 1.0
+	OnDelta         func(string) // 流式回调，逐块返回文本
+}
+
 // Provider is implemented by each AI vendor.
 type Provider interface {
 	Name() string
 	GenerateQuiz(ctx context.Context, req *QuizRequest) (*QuizResponse, error)
 	GradeQuiz(ctx context.Context, req *GradeRequest) (*GradeResult, error)
+	// ChatStream 自由对话（流式），不强制 JSON 输出。
+	ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error
 }
 
 // JSONSchema is embedded into system prompts to force structured output.
@@ -137,4 +155,5 @@ var DifficultyLabel = map[string]string{
 	"easy":   "简单",
 	"medium": "中等",
 	"hard":   "困难",
+	"hell":   "地狱",
 }

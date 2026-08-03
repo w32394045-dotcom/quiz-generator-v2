@@ -15,7 +15,7 @@ import (
 
 var validLevels = map[string]bool{"小学": true, "初中": true, "高中": true, "大学": true}
 var validTypes = map[string]bool{"choice": true, "fill": true, "essay": true, "image": true, "mixed": true}
-var validDifficulties = map[string]bool{"easy": true, "medium": true, "hard": true}
+var validDifficulties = map[string]bool{"easy": true, "medium": true, "hard": true, "hell": true}
 var validModes = map[string]bool{"practice": true, "exam": true}
 
 // validGrades maps each level to its concrete grades.

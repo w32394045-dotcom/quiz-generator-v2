@@ -43,8 +43,9 @@ type geminiPart struct {
 }
 
 type geminiGenCfg struct {
-	ResponseMimeType string  `json:"responseMimeType"`
+	ResponseMimeType string  `json:"responseMimeType,omitempty"`
 	Temperature      float64 `json:"temperature,omitempty"`
+	TopP             float64 `json:"topP,omitempty"`
 	MaxOutputTokens  int     `json:"maxOutputTokens,omitempty"`
 }
 
@@ -122,33 +123,61 @@ func (p *gemini) GradeQuiz(ctx context.Context, req *GradeRequest) (*GradeResult
 // chat runs one streamGenerateContent call and returns the model's text.
 // 流式接收，60s 活动检测兜底，无总超时上限。
 func (p *gemini) chat(ctx context.Context, system, user string) (string, error) {
+	var sb strings.Builder
+	err := p.geminiStream(ctx, []geminiContent{
+		{Role: "user", Parts: []geminiPart{{Text: user}}},
+	}, &geminiContent{Parts: []geminiPart{{Text: system}}}, true, p.cfg.Model, nil, nil, func(d string) {
+		sb.WriteString(d)
+	})
+	if err != nil {
+		return "", err
+	}
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("gemini: 返回内容为空")
+	}
+	return sb.String(), nil
+}
+
+// geminiStream 发送流式 generateContent 请求。
+// forceJSON=true 时带 responseMimeType application/json（出题/批改用）。
+func (p *gemini) geminiStream(ctx context.Context, contents []geminiContent, system *geminiContent, forceJSON bool, model string, temperature, topP *float64, onDelta func(string)) error {
 	if p.cfg.APIKey == "" {
-		return "", fmt.Errorf("gemini API key 未配置")
+		return fmt.Errorf("gemini API key 未配置")
+	}
+	if model == "" {
+		model = p.cfg.Model
+	}
+
+	genCfg := &geminiGenCfg{}
+	if forceJSON {
+		genCfg.ResponseMimeType = "application/json"
+	}
+	temp := 0.7
+	if temperature != nil {
+		temp = *temperature
+	}
+	genCfg.Temperature = temp
+	if topP != nil {
+		genCfg.TopP = *topP
 	}
 
 	body := geminiRequest{
-		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: system}}},
-		Contents: []geminiContent{
-			{Role: "user", Parts: []geminiPart{{Text: user}}},
-		},
-		GenerationConfig: &geminiGenCfg{
-			ResponseMimeType: "application/json",
-			Temperature:      0.7,
-			// 不设 maxOutputTokens：让模型用满输出上限，避免长试卷被截断
-		},
+		SystemInstruction: system,
+		Contents:          contents,
+		GenerationConfig:  genCfg,
 	}
 	payload, _ := json.Marshal(body)
 
-	url := p.cfg.BaseURL + "/models/" + p.cfg.Model + ":streamGenerateContent?alt=sse&key=" + p.cfg.APIKey
+	url := p.cfg.BaseURL + "/models/" + model + ":streamGenerateContent?alt=sse&key=" + p.cfg.APIKey
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := p.http.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("gemini: %w", err)
+		return fmt.Errorf("gemini: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -159,11 +188,10 @@ func (p *gemini) chat(ctx context.Context, system, user string) (string, error) 
 		if json.Unmarshal(data, &errResp) == nil && errResp.Error != nil {
 			msg = errResp.Error.Message
 		}
-		return "", fmt.Errorf("gemini: HTTP %d: %s", resp.StatusCode, msg)
+		return fmt.Errorf("gemini: HTTP %d: %s", resp.StatusCode, msg)
 	}
 
-	var sb strings.Builder
-	if err := readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
+	return readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
 		var chunk struct {
 			Candidates []struct {
 				Content struct {
@@ -176,15 +204,24 @@ func (p *gemini) chat(ctx context.Context, system, user string) (string, error) 
 		}
 		if len(chunk.Candidates) > 0 {
 			for _, pt := range chunk.Candidates[0].Content.Parts {
-				sb.WriteString(pt.Text)
+				if onDelta != nil {
+					onDelta(pt.Text)
+				}
 			}
 		}
 		return nil
-	}); err != nil {
-		return "", fmt.Errorf("gemini: %w", err)
+	})
+}
+
+// ChatStream implements free-form streaming chat (no JSON enforcement).
+func (p *gemini) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
+	contents := make([]geminiContent, 0, len(messages))
+	for _, m := range messages {
+		contents = append(contents, geminiContent{Role: m.Role, Parts: []geminiPart{{Text: m.Content}}})
 	}
-	if sb.Len() == 0 {
-		return "", fmt.Errorf("gemini: 返回内容为空")
+	var sys *geminiContent
+	if system != "" {
+		sys = &geminiContent{Parts: []geminiPart{{Text: system}}}
 	}
-	return sb.String(), nil
+	return p.geminiStream(ctx, contents, sys, false, opts.Model, opts.Temperature, opts.TopP, opts.OnDelta)
 }

@@ -114,19 +114,42 @@ func (p *claude) GradeQuiz(ctx context.Context, req *GradeRequest) (*GradeResult
 // chat runs one Messages API turn (streaming). prefill continues the
 // assistant reply so the model emits JSON instead of prose.
 func (p *claude) chat(ctx context.Context, system, user, prefill string) (string, error) {
+	var sb strings.Builder
+	err := p.claudeStream(ctx, []claudeMessage{
+		{Role: "user", Content: user},
+		{Role: "assistant", Content: prefill},
+	}, system, p.cfg.Model, nil, func(d string) {
+		sb.WriteString(d)
+	})
+	if err != nil {
+		return "", err
+	}
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("claude: 返回内容为空")
+	}
+	// Rejoin with the prefill so the JSON object is complete.
+	return prefill + sb.String(), nil
+}
+
+// claudeStream 发送流式 Messages API 请求。prefill 由调用方决定
+// （出题用 JSON 前缀，聊天不用）。
+func (p *claude) claudeStream(ctx context.Context, msgs []claudeMessage, system, model string, temperature *float64, onDelta func(string)) error {
 	if p.cfg.APIKey == "" {
-		return "", fmt.Errorf("claude API key 未配置")
+		return fmt.Errorf("claude API key 未配置")
+	}
+	if model == "" {
+		model = p.cfg.Model
 	}
 
 	temp := 0.7
+	if temperature != nil {
+		temp = *temperature
+	}
 	body := claudeRequest{
-		Model:       p.cfg.Model,
+		Model:       model,
 		MaxTokens:   64000, // Anthropic API 必填字段，设模型输出上限值≈无限制
 		System:      system,
-		Messages: []claudeMessage{
-			{Role: "user", Content: user},
-			{Role: "assistant", Content: prefill},
-		},
+		Messages:    msgs,
 		Temperature: &temp,
 		Stream:      true,
 	}
@@ -134,7 +157,7 @@ func (p *claude) chat(ctx context.Context, system, user, prefill string) (string
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.BaseURL+"/v1/messages", bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("x-api-key", p.cfg.APIKey)
@@ -142,7 +165,7 @@ func (p *claude) chat(ctx context.Context, system, user, prefill string) (string
 
 	resp, err := p.http.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("claude: %w", err)
+		return fmt.Errorf("claude: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -153,12 +176,10 @@ func (p *claude) chat(ctx context.Context, system, user, prefill string) (string
 		if json.Unmarshal(data, &errResp) == nil && errResp.Error != nil {
 			msg = errResp.Error.Message
 		}
-		return "", fmt.Errorf("claude: HTTP %d: %s", resp.StatusCode, msg)
+		return fmt.Errorf("claude: HTTP %d: %s", resp.StatusCode, msg)
 	}
 
-	// 流式累积 text_delta（content_block_delta 事件）。
-	var sb strings.Builder
-	if err := readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
+	return readSSE(ctx, resp.Body, sseIdleTimeout, func(data string) error {
 		var ev struct {
 			Type  string `json:"type"`
 			Delta struct {
@@ -174,8 +195,8 @@ func (p *claude) chat(ctx context.Context, system, user, prefill string) (string
 		}
 		switch ev.Type {
 		case "content_block_delta":
-			if ev.Delta.Type == "text_delta" {
-				sb.WriteString(ev.Delta.Text)
+			if ev.Delta.Type == "text_delta" && onDelta != nil {
+				onDelta(ev.Delta.Text)
 			}
 		case "error":
 			if ev.Error != nil {
@@ -183,12 +204,14 @@ func (p *claude) chat(ctx context.Context, system, user, prefill string) (string
 			}
 		}
 		return nil
-	}); err != nil {
-		return "", fmt.Errorf("claude: %w", err)
+	})
+}
+
+// ChatStream implements free-form streaming chat (no JSON prefill).
+func (p *claude) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
+	msgs := make([]claudeMessage, 0, len(messages))
+	for _, m := range messages {
+		msgs = append(msgs, claudeMessage{Role: m.Role, Content: m.Content})
 	}
-	if sb.Len() == 0 {
-		return "", fmt.Errorf("claude: 返回内容为空")
-	}
-	// Rejoin with the prefill so the JSON object is complete.
-	return prefill + sb.String(), nil
+	return p.claudeStream(ctx, msgs, system, opts.Model, opts.Temperature, opts.OnDelta)
 }

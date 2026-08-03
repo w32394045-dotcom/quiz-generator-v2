@@ -66,11 +66,6 @@ func New(dir string) (*Store, error) {
 	return &Store{dir: dir}, nil
 }
 
-// NewID returns a collision-safe paper ID: 20260803-153045-xy12
-func NewID(now time.Time) string {
-	return fmt.Sprintf("%s-%04d", now.Format("20060102-150405"), time.Now().UnixNano()%10000)
-}
-
 // Save writes a paper to disk (create or update).
 func (s *Store) Save(p *Paper) error {
 	s.mu.Lock()
@@ -100,7 +95,7 @@ func (s *Store) Get(id string) (*Paper, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	// ID is user input on the read path; sanitize to prevent traversal.
-	if !validID(id) {
+	if !ValidID(id) {
 		return nil, errors.New("无效的卷子 ID")
 	}
 	data, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
@@ -134,7 +129,7 @@ func (s *Store) List() ([]*Paper, error) {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
-		if !validID(id) {
+		if !ValidID(id) {
 			continue
 		}
 		p, err := s.Get(id)
@@ -151,7 +146,7 @@ func (s *Store) List() ([]*Paper, error) {
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !validID(id) {
+	if !ValidID(id) {
 		return errors.New("无效的卷子 ID")
 	}
 	err := os.Remove(filepath.Join(s.dir, id+".json"))
@@ -161,15 +156,4 @@ func (s *Store) Delete(id string) error {
 	return err
 }
 
-// validID restricts IDs to the format NewID generates.
-func validID(id string) bool {
-	if len(id) != 20 { // 20060102-150405-XXXX
-		return false
-	}
-	for _, r := range id {
-		if !(r >= '0' && r <= '9' || r == '-') {
-			return false
-		}
-	}
-	return true
-}
+

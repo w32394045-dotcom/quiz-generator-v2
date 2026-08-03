@@ -18,15 +18,17 @@ type Server struct {
 	providers  map[string]provider.Provider
 	tavily     *search.Client
 	papers     *store.Store
+	chats      *store.ChatStore
 }
 
-func NewServer(cfg *config.Config, configPath string, providers map[string]provider.Provider, tavily *search.Client, papers *store.Store) *Server {
+func NewServer(cfg *config.Config, configPath string, providers map[string]provider.Provider, tavily *search.Client, papers *store.Store, chats *store.ChatStore) *Server {
 	return &Server{
 		cfg:        cfg,
 		configPath: configPath,
 		providers:  providers,
 		tavily:     tavily,
 		papers:     papers,
+		chats:      chats,
 	}
 }
 

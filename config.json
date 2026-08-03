@@ -1,6 +1,7 @@
 {
   "server": {
-    "port": 8080
+    "port": 8888,
+    "addr": "0.0.0.0:8888"
   },
   "providers": {
     "claude": {
@@ -9,9 +10,9 @@
       "model": "claude-sonnet-4-5-20250901"
     },
     "deepseek": {
-      "api_key": "mock-key",
-      "base_url": "http://127.0.0.1:9999",
-      "model": "deepseek-v4-pro"
+      "api_key": "sk-REPLACED-PLACEHOLDER",
+      "base_url": "https://api.deepseek.com",
+      "model": "deepseek-v4-flash"
     },
     "gemini": {
       "api_key": "",

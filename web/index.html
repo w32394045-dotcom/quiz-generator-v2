@@ -42,6 +42,7 @@
       <h1>AI 出题系统</h1>
       <p class="subtitle">单题练习 / 整套试卷，AI 一键生成、批改、保存</p>
     </div>
+    <button id="chat-btn" class="btn-ghost header-btn" title="AI 聊天：不会哪道问哪道">💬 聊天</button>
     <button id="theme-btn" class="btn-ghost header-btn" title="切换极简黑白灰 / 彩色主题">🎨 彩色</button>
     <button id="settings-btn" class="btn-ghost header-btn" title="配置 API Key 与模型">⚙️ 设置</button>
   </header>
@@ -104,6 +105,7 @@
             <button class="btn-opt" data-value="easy">简单</button>
             <button class="btn-opt active" data-value="medium">中等</button>
             <button class="btn-opt" data-value="hard">困难</button>
+            <button class="btn-opt" data-value="hell">🔥 地狱</button>
           </div>
         </div>
 
@@ -275,6 +277,81 @@
       </select>
     </div>
   </div>
+</div>
+
+<!-- ============ AI 聊天 ============ -->
+<div id="chat-modal" class="chat-modal hidden">
+  <div class="chat-box">
+    <div class="chat-head">
+      <button id="chat-history-btn" class="btn-ghost" title="会话历史">📚</button>
+      <span class="chat-title" id="chat-title">💬 AI 聊天</span>
+      <button id="chat-new" class="btn-ghost" title="新会话">➕</button>
+      <button id="chat-close" class="btn-ghost">✕</button>
+    </div>
+    <div id="chat-drawer" class="chat-drawer hidden">
+      <div class="chat-drawer-head"><b>会话历史</b><button id="chat-drawer-close" class="btn-ghost">✕</button></div>
+      <div id="chat-session-list"></div>
+    </div>
+    <div id="chat-messages" class="chat-messages"></div>
+    <div id="chat-paper-panel" class="chat-paper hidden">
+      <div class="chat-paper-head">
+        <span id="chat-paper-title">📄 卷子题目</span>
+        <button id="chat-paper-toggle" class="btn-ghost">收起 ▾</button>
+      </div>
+      <div id="chat-paper-list"></div>
+    </div>
+    <div class="chat-tools">
+      <select id="chat-model" class="chat-select" title="模型"></select>
+      <select id="chat-reasoning" class="chat-select" title="思考强度">
+        <option value="">不思考</option>
+        <option value="high">high 思考</option>
+        <option value="max">max 思考</option>
+      </select>
+      <label class="chat-search-toggle" title="联网搜索"><input type="checkbox" id="chat-search">🌐</label>
+      <button id="chat-settings-btn" class="btn-ghost" title="对话设置：上下文/温度/top-p">⚙️</button>
+    </div>
+    <div class="chat-paper-actions">
+      <button id="chat-use-current" class="btn-ghost" title="从历史卷子中选择一张加载到聊天">📄 选择卷子</button>
+      <button id="chat-upload" class="btn-ghost" title="上传卷子 JSON 文件">📁 上传文件</button>
+      <span class="hint">加载后点击题目即可提问</span>
+    </div>
+    <div class="chat-input-bar">
+      <input type="file" id="chat-paper-file" accept=".json,application/json" class="hidden">
+      <textarea id="chat-input" rows="1" placeholder="输入消息，回车发送"></textarea>
+      <button id="chat-send" class="btn-primary btn-grade">发送</button>
+    </div>
+  </div>
+</div>
+
+<!-- 对话设置面板 -->
+<div id="chat-settings-modal" class="modal hidden">
+  <div class="modal-box card">
+    <div class="modal-head"><h2>⚙️ 对话设置</h2><button id="chat-settings-close" class="btn-ghost">✕</button></div>
+    <div class="modal-scroll set-grid" style="display:block;padding:4px 2px;">
+      <div class="set-field"><label>上下文消息条数 <span id="chat-ctx-val" class="hint">10</span></label>
+        <input type="range" id="chat-ctx" min="2" max="20" value="10" class="slider"></div>
+      <div class="set-field"><label>温度 Temperature <span id="chat-temp-val" class="hint">0.7</span></label>
+        <input type="range" id="chat-temp" min="0" max="1.5" step="0.1" value="0.7" class="slider"></div>
+      <div class="set-field"><label>Top-P <span id="chat-topp-val" class="hint">1.0</span></label>
+        <input type="range" id="chat-topp" min="0" max="1" step="0.05" value="1" class="slider"></div>
+      <div class="set-field"><label>System Prompt</label>
+        <textarea id="chat-system" class="input textarea" rows="4" style="margin-top:6px"></textarea>
+        <button id="chat-system-reset" class="btn-ghost" style="margin-top:6px">恢复默认</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- 卷子选择弹窗（聊天内选择历史卷子） -->
+<div id="chat-paper-modal" class="modal hidden">
+  <div class="modal-box card">
+    <div class="modal-head"><h2>📚 选择卷子</h2><button id="chat-paper-modal-close" class="btn-ghost">✕</button></div>
+    <div class="modal-scroll" id="chat-paper-modal-list"></div>
+  </div>
+</div>
+
+<!-- 题目询问菜单 -->
+<div id="ask-menu" class="ask-menu hidden">
+  <div id="ask-menu-item">❓ 询问这道题</div>
 </div>
 
 <div id="toast" class="toast hidden"></div>
