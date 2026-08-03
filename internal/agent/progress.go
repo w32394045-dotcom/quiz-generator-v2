@@ -12,13 +12,25 @@ type ProgressEvent struct {
 	Msg  string    `json:"msg"`
 }
 
+// StreamSnapshot 当前正在输出的 agent 流内容（供前端实时显示"吐出来的"）。
+type StreamSnapshot struct {
+	Kind  string    `json:"kind"` // main/review/revise/memory
+	Label string    `json:"label"`
+	Text  string    `json:"text"`
+	Since time.Time `json:"since"`
+}
+
 // ProgressRecorder 线程安全的环形事件缓冲（单用户工具，全局一份）。
 type ProgressRecorder struct {
-	mu     sync.Mutex
-	events []ProgressEvent
-	busy   bool
-	task   string
+	mu       sync.Mutex
+	events   []ProgressEvent
+	busy     bool
+	task     string
+	streamOn bool
+	stream   StreamSnapshot
 }
+
+const maxStreamLen = 4000 // 单条流缓冲上限（字符），超出截断保留尾部
 
 func NewProgressRecorder() *ProgressRecorder {
 	return &ProgressRecorder{}
@@ -59,11 +71,48 @@ func (r *ProgressRecorder) Fail(msg string) {
 	r.mu.Unlock()
 }
 
-// Snapshot 返回全部事件与当前状态。
-func (r *ProgressRecorder) Snapshot() ([]ProgressEvent, bool, string) {
+// Snapshot 返回全部事件、当前状态与实时输出流。
+func (r *ProgressRecorder) Snapshot() ([]ProgressEvent, bool, string, *StreamSnapshot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]ProgressEvent, len(r.events))
 	copy(out, r.events)
-	return out, r.busy, r.task
+	var ss *StreamSnapshot
+	if r.streamOn {
+		c := r.stream
+		ss = &c
+	}
+	return out, r.busy, r.task, ss
+}
+
+// StreamStart 开始记录一条 agent 输出流。
+func (r *ProgressRecorder) StreamStart(kind, label string) {
+	r.mu.Lock()
+	r.streamOn = true
+	r.stream = StreamSnapshot{Kind: kind, Label: label, Since: time.Now()}
+	r.mu.Unlock()
+}
+
+// StreamAppend 追加流内容（截断保护）。
+func (r *ProgressRecorder) StreamAppend(text string) {
+	if text == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.streamOn {
+		return
+	}
+	runes := []rune(r.stream.Text + text)
+	if len(runes) > maxStreamLen {
+		runes = runes[len(runes)-maxStreamLen:]
+	}
+	r.stream.Text = string(runes)
+}
+
+// StreamEnd 结束当前输出流。
+func (r *ProgressRecorder) StreamEnd() {
+	r.mu.Lock()
+	r.streamOn = false
+	r.mu.Unlock()
 }

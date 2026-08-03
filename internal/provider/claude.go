@@ -212,6 +212,27 @@ func (p *claude) JSONChat(ctx context.Context, system, user string) (string, err
 	return p.chat(ctx, system, user, `{"questions":`)
 }
 
+// JSONChatStream 强制 JSON 输出 + 实时流回调。
+func (p *claude) JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error) {
+	var sb strings.Builder
+	err := p.claudeStream(ctx, []claudeMessage{
+		{Role: "user", Content: user},
+		{Role: "assistant", Content: `{"questions":`},
+	}, system, p.cfg.Model, nil, func(d string) {
+		sb.WriteString(d)
+		if onDelta != nil {
+			onDelta(d)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("claude: 返回内容为空")
+	}
+	return `{"questions":` + sb.String(), nil
+}
+
 // ChatStream implements free-form streaming chat (no JSON prefill).
 func (p *claude) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
 	msgs := make([]claudeMessage, 0, len(messages))

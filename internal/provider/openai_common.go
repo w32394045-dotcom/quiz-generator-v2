@@ -235,6 +235,27 @@ func (p *openaiCompatible) JSONChat(ctx context.Context, system, user string) (s
 	return p.chat(ctx, system, user)
 }
 
+// JSONChatStream 强制 JSON 输出 + 实时流回调（agent 终端显示"吐出来的"内容）。
+func (p *openaiCompatible) JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error) {
+	var sb strings.Builder
+	err := p.chatStream(ctx, []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}, true, p.cfg.Model, p.reasoning, nil, nil, func(d string) {
+		sb.WriteString(d)
+		if onDelta != nil {
+			onDelta(d)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("%s: 返回内容为空", p.name)
+	}
+	return sb.String(), nil
+}
+
 // ChatStream implements free-form streaming chat (no JSON enforcement).
 func (p *openaiCompatible) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
 	msgs := make([]chatMessage, 0, len(messages)+1)

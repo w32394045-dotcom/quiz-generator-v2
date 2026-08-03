@@ -90,9 +90,11 @@ const el = {
   chatPaperModalList: $("chat-paper-modal-list"),
   askMenu: $("ask-menu"),
   askMenuItem: $("ask-menu-item"),
-  termModal: $("term-modal"),
+  termWindow: $("term-window"),
+  termTitlebar: $("term-titlebar"),
   termClose: $("term-close"),
   termLog: $("term-log"),
+  termStream: $("term-stream"),
   termStatus: $("term-status"),
   settingsModal: $("settings-modal"),
   settingsClose: $("settings-close"),
@@ -2229,22 +2231,72 @@ let termPolling = false;
 let termLastCount = 0;
 
 function openTerminal() {
-  el.termModal.style.zIndex = "200";
-  el.termModal.classList.remove("hidden");
+  el.termWindow.classList.remove("hidden");
   termLastCount = 0;
-  el.termLog = $("term-log");
-  el.termStatus = $("term-status");
   el.termLog.innerHTML = "";
+  el.termStream.textContent = "等待任务…";
+  el.termStream.classList.remove("active");
+  // 恢复上次位置
+  const pos = JSON.parse(localStorage.getItem("quiz-term-pos") || "null");
+  if (pos) {
+    el.termWindow.style.left = pos.left + "px";
+    el.termWindow.style.top = pos.top + "px";
+    el.termWindow.style.right = "auto";
+    el.termWindow.style.bottom = "auto";
+  }
   if (!termPolling) {
     termPolling = true;
     pollProgress();
   }
 }
 function closeTerminal() {
-  el.termModal.classList.add("hidden");
+  el.termWindow.classList.add("hidden");
   termPolling = false;
 }
 
+// 可拖动标题栏（触屏 + 鼠标）
+function initTermDrag() {
+  const win = el.termWindow;
+  const bar = el.termTitlebar;
+  let dragging = false, startX = 0, startY = 0, ox = 0, oy = 0;
+  const down = (e) => {
+    dragging = true;
+    const pt = e.touches ? e.touches[0] : e;
+    startX = pt.clientX; startY = pt.clientY;
+    const rect = win.getBoundingClientRect();
+    ox = rect.left; oy = rect.top;
+    bar.style.cursor = "grabbing";
+  };
+  const move = (e) => {
+    if (!dragging) return;
+    const pt = e.touches ? e.touches[0] : e;
+    let nx = ox + (pt.clientX - startX);
+    let ny = oy + (pt.clientY - startY);
+    nx = Math.max(0, Math.min(nx, window.innerWidth - 60));
+    ny = Math.max(0, Math.min(ny, window.innerHeight - 40));
+    win.style.left = nx + "px";
+    win.style.top = ny + "px";
+    win.style.right = "auto";
+    win.style.bottom = "auto";
+  };
+  const up = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.style.cursor = "grab";
+    localStorage.setItem("quiz-term-pos", JSON.stringify({
+      left: win.offsetLeft, top: win.offsetTop,
+    }));
+  };
+  bar.addEventListener("mousedown", down);
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+  bar.addEventListener("touchstart", down, { passive: true });
+  document.addEventListener("touchmove", move, { passive: true });
+  document.addEventListener("touchend", up, { passive: true });
+}
+initTermDrag();
+
+let lastStreamKey = ""; // 流会话标识（kind+since），变化时清空显示
 async function pollProgress() {
   if (!termPolling) return;
   try {
@@ -2263,8 +2315,29 @@ async function pollProgress() {
       el.termLog.scrollTop = el.termLog.scrollHeight;
     }
     termLastCount = events.length;
+
+    // 实时输出流（AI 正在吐的内容）
+    const st = data.stream;
+    if (st && st.text) {
+      const key = st.kind + "|" + st.since;
+      if (key !== lastStreamKey) {
+        lastStreamKey = key;
+        el.termStream.textContent = "";
+      }
+      const label = TERM_TAGS[st.kind] || "💬";
+      el.termStream.textContent = `[${label}] ${st.text}`;
+      el.termStream.classList.add("active");
+      el.termStream.scrollTop = el.termStream.scrollHeight;
+    } else {
+      lastStreamKey = "";
+      el.termStream.classList.remove("active");
+      if (!el.termStream.textContent || el.termStream.textContent === "等待任务…") {
+        el.termStream.textContent = "等待任务…";
+      }
+    }
+
     el.termStatus.textContent = data.busy ? ("⏳ " + (data.task || "工作中…")) : "空闲";
-    if (termPolling) setTimeout(pollProgress, 1000);
+    if (termPolling) setTimeout(pollProgress, 800);
   } catch {
     if (termPolling) setTimeout(pollProgress, 1500);
   }
@@ -2283,9 +2356,6 @@ el.generateBtn.addEventListener("touchend", () => clearTimeout(genLongPress));
 el.generateBtn.addEventListener("touchmove", () => clearTimeout(genLongPress));
 
 el.termClose.addEventListener("click", closeTerminal);
-el.termModal.addEventListener("click", (e) => {
-  if (e.target === el.termModal) closeTerminal();
-});
 
 // ---------- 主题切换（极简黑白灰 / 彩色） ----------
 const THEME_KEY = "quiz-theme";

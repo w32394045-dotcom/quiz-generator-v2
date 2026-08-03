@@ -45,14 +45,20 @@ func NewReviewer(p provider.Provider, model string) *Reviewer {
 
 // Review 对给定内容做一次审查，返回逐题问题清单文本。
 // kind: gen / grade。params 用于说明难度/学段等上下文（不含主模型历史）。
-func (r *Reviewer) Review(ctx context.Context, kind, content string, params map[string]string) (string, error) {
+// onDelta 可选：实时转发审查输出（终端流显示）。
+func (r *Reviewer) Review(ctx context.Context, kind, content string, params map[string]string, onDelta func(string)) (string, error) {
 	system, user := BuildReviewPrompt(kind, content, params)
 	var sb strings.Builder
 	err := r.provider.ChatStream(ctx, []provider.ChatMessage{
 		{Role: "user", Content: user},
 	}, system, provider.ChatOptions{
-		Model:   r.model,
-		OnDelta: func(d string) { sb.WriteString(d) },
+		Model: r.model,
+		OnDelta: func(d string) {
+			sb.WriteString(d)
+			if onDelta != nil {
+				onDelta(d)
+			}
+		},
 	})
 	if err != nil {
 		return "", err

@@ -30,6 +30,33 @@ func (o *Orchestrator) rec(kind, msg string) {
 	}
 }
 
+// jsonStreamer 由支持实时流的 provider 实现（类型断言，不改 Provider 接口）。
+type jsonStreamer interface {
+	JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error)
+}
+
+// jsonChat 主模型调用：优先流式（实时吐字），否则回退 JSONChat。
+func (o *Orchestrator) jsonChat(ctx context.Context, label, system, user string) (string, error) {
+	if o.Recorder != nil {
+		o.Recorder.StreamStart("main", label)
+	}
+	var text string
+	var err error
+	if js, ok := o.Provider.(jsonStreamer); ok {
+		text, err = js.JSONChatStream(ctx, system, user, func(d string) {
+			if o.Recorder != nil {
+				o.Recorder.StreamAppend(d)
+			}
+		})
+	} else {
+		text, err = o.JSONChat(ctx, system, user)
+	}
+	if o.Recorder != nil {
+		o.Recorder.StreamEnd()
+	}
+	return text, err
+}
+
 // RefineGen 精致出题：第一稿 → 审查 → 修正循环 → 最终 JSON。
 // params 描述难度/学段等，reviewLog 收集所有审查反馈供经验整理。
 func (o *Orchestrator) RefineGen(ctx context.Context, firstSystem, firstUser string, params map[string]string) (string, error) {
@@ -47,7 +74,7 @@ func (o *Orchestrator) RefineGen(ctx context.Context, firstSystem, firstUser str
 		if attempt > 0 {
 			o.rec("main", fmt.Sprintf("第 1 稿重试 %d/2（上次：%v）", attempt, err))
 		}
-		text, err = o.JSONChat(ctx, firstSystem, firstUser)
+		text, err = o.jsonChat(ctx, "第 1 稿生成", firstSystem, firstUser)
 		if err != nil {
 			continue
 		}
@@ -70,7 +97,7 @@ func (o *Orchestrator) RefineGen(ctx context.Context, firstSystem, firstUser str
 		}
 		log.Printf("[agent] %s 审查轮 %d/%d", o.Kind, round, o.Rounds)
 		o.rec("review", fmt.Sprintf("子Agent 审查轮 %d/%d 开始…", round, o.Rounds))
-		feedback, err := reviewer.Review(ctx, "gen", text, params)
+		feedback, err := o.reviewWithStream(ctx, reviewer, "gen", fmt.Sprintf("子Agent 审查轮 %d/%d", round, o.Rounds), text, params)
 		if err != nil {
 			log.Printf("[agent] 审查轮 %d 失败: %v（跳过本轮）", round, err)
 			o.rec("review", fmt.Sprintf("审查轮 %d 失败（%v），跳过", round, err))
@@ -90,7 +117,7 @@ func (o *Orchestrator) RefineGen(ctx context.Context, firstSystem, firstUser str
 %s
 
 修正后输出完整 JSON，不要输出解释。`, feedback)
-		text, err = o.JSONChat(ctx, firstSystem, reviseUser)
+		text, err = o.jsonChat(ctx, fmt.Sprintf("修正轮 %d", round), firstSystem, reviseUser)
 		if err != nil {
 			log.Printf("[agent] 修正轮 %d 失败: %v", round, err)
 			o.rec("revise", fmt.Sprintf("修正轮 %d 失败（%v）", round, err))
@@ -126,7 +153,7 @@ func (o *Orchestrator) RefineGrade(ctx context.Context, firstSystem, firstUser s
 		if attempt > 0 {
 			o.rec("main", fmt.Sprintf("批改首稿重试 %d/2（上次：%v）", attempt, err))
 		}
-		text, err = o.JSONChat(ctx, firstSystem, firstUser)
+		text, err = o.jsonChat(ctx, "批改首稿", firstSystem, firstUser)
 		if err != nil {
 			continue
 		}
@@ -148,7 +175,7 @@ func (o *Orchestrator) RefineGrade(ctx context.Context, firstSystem, firstUser s
 		}
 		log.Printf("[agent] %s 审查轮 %d/%d", o.Kind, round, o.Rounds)
 		o.rec("review", fmt.Sprintf("子Agent 审查轮 %d/%d 开始…", round, o.Rounds))
-		feedback, err := reviewer.Review(ctx, "grade", text, params)
+		feedback, err := o.reviewWithStream(ctx, reviewer, "grade", fmt.Sprintf("子Agent 审查轮 %d/%d", round, o.Rounds), text, params)
 		if err != nil {
 			log.Printf("[agent] 审查轮 %d 失败: %v（跳过本轮）", round, err)
 			o.rec("review", fmt.Sprintf("审查轮 %d 失败（%v），跳过", round, err))
@@ -167,7 +194,7 @@ func (o *Orchestrator) RefineGrade(ctx context.Context, firstSystem, firstUser s
 %s
 
 修正后输出完整 JSON，不要输出解释。`, feedback)
-		text, err = o.JSONChat(ctx, firstSystem, reviseUser)
+		text, err = o.jsonChat(ctx, fmt.Sprintf("批改修正轮 %d", round), firstSystem, reviseUser)
 		if err != nil {
 			log.Printf("[agent] 批改修正轮 %d 失败: %v", round, err)
 			o.rec("revise", fmt.Sprintf("修正轮 %d 失败（%v）", round, err))
@@ -185,6 +212,22 @@ func (o *Orchestrator) RefineGrade(ctx context.Context, firstSystem, firstUser s
 	o.updateMemory(ctx, text, reviewLog)
 	o.rec("memory", "经验已更新")
 	return text, nil
+}
+
+// reviewWithStream 执行审查并把子 agent 输出实时流入 recorder。
+func (o *Orchestrator) reviewWithStream(ctx context.Context, reviewer *Reviewer, kind, label, content string, params map[string]string) (string, error) {
+	if o.Recorder != nil {
+		o.Recorder.StreamStart("review", label)
+	}
+	feedback, err := reviewer.Review(ctx, kind, content, params, func(d string) {
+		if o.Recorder != nil {
+			o.Recorder.StreamAppend(d)
+		}
+	})
+	if o.Recorder != nil {
+		o.Recorder.StreamEnd()
+	}
+	return feedback, err
 }
 
 // JSONChat 主模型强制 JSON 调用（同 provider 默认模型）。
@@ -227,10 +270,21 @@ func (o *Orchestrator) updateMemory(ctx context.Context, output string, reviewLo
 		old, label, truncate(output, 1200), strings.Join(reviewLog, "\n\n"))
 
 	var sb strings.Builder
+	if o.Recorder != nil {
+		o.Recorder.StreamStart("memory", "经验整理")
+	}
 	err = o.Provider.ChatStream(ctx, []provider.ChatMessage{{Role: "user", Content: user}}, system, provider.ChatOptions{
-		Model:   o.Model,
-		OnDelta: func(d string) { sb.WriteString(d) },
+		Model: o.Model,
+		OnDelta: func(d string) {
+			sb.WriteString(d)
+			if o.Recorder != nil {
+				o.Recorder.StreamAppend(d)
+			}
+		},
 	})
+	if o.Recorder != nil {
+		o.Recorder.StreamEnd()
+	}
 	if err != nil {
 		log.Printf("[agent] 经验整理失败: %v", err)
 		return

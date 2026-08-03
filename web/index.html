@@ -6,7 +6,7 @@
 <title>AI 出题系统</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=7">
+<link rel="stylesheet" href="/static/style.css?v=8">
 <script>
   window.MathJax = {
     tex: {
@@ -394,15 +394,17 @@
   </div>
 </div>
 
-<!-- 生成中终端面板（长按/右键"正在生成中"按钮打开） -->
-<div id="term-modal" class="modal hidden">
-  <div class="modal-box card term-box">
-    <div class="modal-head">
-      <h2>🖥️ AI 工作台 <span class="hint" id="term-status">空闲</span></h2>
-      <button id="term-close" class="btn-ghost">✕</button>
-    </div>
+<!-- 生成中终端悬浮窗（长按/右键"正在生成中"按钮打开，可拖动） -->
+<div id="term-window" class="term-window hidden">
+  <div class="term-titlebar" id="term-titlebar">
+    <span class="term-title">🖥️ AI 工作台 <span id="term-status" class="hint">空闲</span></span>
+    <button id="term-close" class="btn-ghost">✕</button>
+  </div>
+  <div class="term-body">
+    <div class="term-sec-label">实时输出（AI 正在吐的内容）</div>
+    <div id="term-stream" class="term-stream">等待任务…</div>
+    <div class="term-sec-label">事件日志</div>
     <div id="term-log" class="term-log"></div>
-    <div class="term-hint">主模型 / 子Agent 实时动态 · 自动刷新</div>
   </div>
 </div>
 
@@ -414,6 +416,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script defer src="/static/vendor/html2pdf.bundle.min.js?v=1"></script>
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>
