@@ -219,7 +219,7 @@ func (p *gemini) JSONChat(ctx context.Context, system, user string) (string, err
 }
 
 // JSONChatStream 强制 JSON 输出 + 实时流回调。
-func (p *gemini) JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error) {
+func (p *gemini) JSONChatStream(ctx context.Context, system, user string, onDelta, onCot func(string)) (string, error) {
 	var sb strings.Builder
 	err := p.geminiStream(ctx, []geminiContent{
 		{Role: "user", Parts: []geminiPart{{Text: user}}},

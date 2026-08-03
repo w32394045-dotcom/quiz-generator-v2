@@ -32,7 +32,7 @@ func (o *Orchestrator) rec(kind, msg string) {
 
 // jsonStreamer 由支持实时流的 provider 实现（类型断言，不改 Provider 接口）。
 type jsonStreamer interface {
-	JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error)
+	JSONChatStream(ctx context.Context, system, user string, onDelta, onCot func(string)) (string, error)
 }
 
 // jsonChat 主模型调用：优先流式（实时吐字），否则回退 JSONChat。
@@ -46,6 +46,10 @@ func (o *Orchestrator) jsonChat(ctx context.Context, label, system, user string)
 		text, err = js.JSONChatStream(ctx, system, user, func(d string) {
 			if o.Recorder != nil {
 				o.Recorder.StreamAppend(d)
+			}
+		}, func(c string) {
+			if o.Recorder != nil {
+				o.Recorder.StreamAppendCot(c)
 			}
 		})
 	} else {

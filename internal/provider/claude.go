@@ -213,7 +213,7 @@ func (p *claude) JSONChat(ctx context.Context, system, user string) (string, err
 }
 
 // JSONChatStream 强制 JSON 输出 + 实时流回调。
-func (p *claude) JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error) {
+func (p *claude) JSONChatStream(ctx context.Context, system, user string, onDelta, onCot func(string)) (string, error) {
 	var sb strings.Builder
 	err := p.claudeStream(ctx, []claudeMessage{
 		{Role: "user", Content: user},

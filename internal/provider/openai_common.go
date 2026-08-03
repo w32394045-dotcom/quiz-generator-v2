@@ -58,10 +58,12 @@ type chatRequest struct {
 type chatStreamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"` // DeepSeek 思考模式思维链
 		} `json:"delta"`
 		Message *struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 }
@@ -146,7 +148,7 @@ func (p *openaiCompatible) chat(ctx context.Context, system, user string) (strin
 		{Role: "user", Content: user},
 	}, true, p.cfg.Model, p.reasoning, nil, nil, func(d string) {
 		sb.WriteString(d)
-	})
+	}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -159,7 +161,7 @@ func (p *openaiCompatible) chat(ctx context.Context, system, user string) (strin
 // chatStream 发送流式 chat-completions 请求。
 // forceJSON=true 时带 response_format json_object（出题/批改用）；
 // false 用于自由聊天。无 max_tokens 上限。
-func (p *openaiCompatible) chatStream(ctx context.Context, msgs []chatMessage, forceJSON bool, model, reasoning string, temperature, topP *float64, onDelta func(string)) error {
+func (p *openaiCompatible) chatStream(ctx context.Context, msgs []chatMessage, forceJSON bool, model, reasoning string, temperature, topP *float64, onDelta, onReasoning func(string)) error {
 	if p.cfg.APIKey == "" {
 		return fmt.Errorf("%s API key 未配置", p.name)
 	}
@@ -219,10 +221,16 @@ func (p *openaiCompatible) chatStream(ctx context.Context, msgs []chatMessage, f
 			return nil // 忽略无法解析的块（如 usage 块）
 		}
 		if len(chunk.Choices) > 0 {
+			if onReasoning != nil && chunk.Choices[0].Delta.ReasoningContent != "" {
+				onReasoning(chunk.Choices[0].Delta.ReasoningContent)
+			}
 			if onDelta != nil {
 				onDelta(chunk.Choices[0].Delta.Content)
 				if msg := chunk.Choices[0].Message; msg != nil {
 					onDelta(msg.Content)
+					if onReasoning != nil && msg.ReasoningContent != "" {
+						onReasoning(msg.ReasoningContent)
+					}
 				}
 			}
 		}
@@ -236,7 +244,8 @@ func (p *openaiCompatible) JSONChat(ctx context.Context, system, user string) (s
 }
 
 // JSONChatStream 强制 JSON 输出 + 实时流回调（agent 终端显示"吐出来的"内容）。
-func (p *openaiCompatible) JSONChatStream(ctx context.Context, system, user string, onDelta func(string)) (string, error) {
+// onCot 可选：接收思考模式的思维链（reasoning_content）。
+func (p *openaiCompatible) JSONChatStream(ctx context.Context, system, user string, onDelta, onCot func(string)) (string, error) {
 	var sb strings.Builder
 	err := p.chatStream(ctx, []chatMessage{
 		{Role: "system", Content: system},
@@ -246,7 +255,7 @@ func (p *openaiCompatible) JSONChatStream(ctx context.Context, system, user stri
 		if onDelta != nil {
 			onDelta(d)
 		}
-	})
+	}, onCot)
 	if err != nil {
 		return "", err
 	}
@@ -265,5 +274,5 @@ func (p *openaiCompatible) ChatStream(ctx context.Context, messages []ChatMessag
 	for _, m := range messages {
 		msgs = append(msgs, chatMessage{Role: m.Role, Content: m.Content})
 	}
-	return p.chatStream(ctx, msgs, false, opts.Model, opts.ReasoningEffort, opts.Temperature, opts.TopP, opts.OnDelta)
+	return p.chatStream(ctx, msgs, false, opts.Model, opts.ReasoningEffort, opts.Temperature, opts.TopP, opts.OnDelta, nil)
 }

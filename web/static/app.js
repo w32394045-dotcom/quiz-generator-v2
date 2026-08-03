@@ -51,6 +51,7 @@ const el = {
   backupFile: $("backup-file"),
   backupMsg: $("backup-msg"),
   themeBtn: $("theme-btn"),
+  themePanel: $("theme-panel"),
   settingsBtn: $("settings-btn"),
   chatBtn: $("chat-btn"),
   chatModal: $("chat-modal"),
@@ -95,6 +96,7 @@ const el = {
   termClose: $("term-close"),
   termLog: $("term-log"),
   termStream: $("term-stream"),
+  termCot: $("term-cot"),
   termStatus: $("term-status"),
   settingsModal: $("settings-modal"),
   settingsClose: $("settings-close"),
@@ -2236,6 +2238,8 @@ function openTerminal() {
   el.termLog.innerHTML = "";
   el.termStream.textContent = "等待任务…";
   el.termStream.classList.remove("active");
+  el.termCot.textContent = "（思考链未开启）";
+  el.termCot.classList.remove("active");
   // 恢复上次位置
   const pos = JSON.parse(localStorage.getItem("quiz-term-pos") || "null");
   if (pos) {
@@ -2316,23 +2320,33 @@ async function pollProgress() {
     }
     termLastCount = events.length;
 
-    // 实时输出流（AI 正在吐的内容）
+    // 实时输出流（AI 正在吐的内容 + 思考链 COT）
     const st = data.stream;
-    if (st && st.text) {
+    if (st && (st.text || st.cot)) {
       const key = st.kind + "|" + st.since;
       if (key !== lastStreamKey) {
         lastStreamKey = key;
         el.termStream.textContent = "";
+        el.termCot.textContent = "";
       }
       const label = TERM_TAGS[st.kind] || "💬";
-      el.termStream.textContent = `[${label}] ${st.text}`;
-      el.termStream.classList.add("active");
-      el.termStream.scrollTop = el.termStream.scrollHeight;
+      if (st.cot) {
+        el.termCot.textContent = `🧠 [${label} 思考] ${st.cot}`;
+        el.termCot.classList.add("active");
+        el.termCot.scrollTop = el.termCot.scrollHeight;
+      }
+      if (st.text) {
+        el.termStream.textContent = `📝 [${label}] ${st.text}`;
+        el.termStream.classList.add("active");
+        el.termStream.scrollTop = el.termStream.scrollHeight;
+      }
     } else {
       lastStreamKey = "";
       el.termStream.classList.remove("active");
+      el.termCot.classList.remove("active");
       if (!el.termStream.textContent || el.termStream.textContent === "等待任务…") {
         el.termStream.textContent = "等待任务…";
+        el.termCot.textContent = "（思考链未开启）";
       }
     }
 
@@ -2357,22 +2371,41 @@ el.generateBtn.addEventListener("touchmove", () => clearTimeout(genLongPress));
 
 el.termClose.addEventListener("click", closeTerminal);
 
-// ---------- 主题切换（极简黑白灰 / 彩色） ----------
+// ---------- 主题切换（经典蓝 / 樱花粉 / 落日黄 / 极简黑白） ----------
 const THEME_KEY = "quiz-theme";
+const THEMES = ["classic", "sakura", "sunset", "minimal"];
 
-function applyTheme(t) {
-  const minimal = t === "minimal";
-  document.body.classList.toggle("theme-minimal", minimal);
-  el.themeBtn.textContent = minimal ? "🎨 彩色" : "◐ 极简";
+function applyTheme(t, animate) {
+  if (!THEMES.includes(t)) t = "classic";
+  if (animate) document.body.classList.add("theme-transition");
+  THEMES.forEach((x) => document.body.classList.toggle("theme-" + x, x === t && t !== "classic"));
+  document.body.classList.toggle("theme-classic", t === "classic");
   localStorage.setItem(THEME_KEY, t);
+  el.themePanel.querySelectorAll(".theme-opt").forEach((o) => {
+    o.classList.toggle("active", o.dataset.theme === t);
+  });
+  el.themeBtn.textContent = { classic: "🎨 主题", sakura: "🌸 主题", sunset: "🌇 主题", minimal: "◐ 主题" }[t];
+  setTimeout(() => document.body.classList.remove("theme-transition"), 450);
 }
-el.themeBtn.addEventListener("click", () => {
-  const cur = document.body.classList.contains("theme-minimal") ? "minimal" : "color";
-  applyTheme(cur === "minimal" ? "color" : "minimal");
+
+el.themeBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  el.themePanel.classList.toggle("hidden");
+});
+el.themePanel.querySelectorAll(".theme-opt").forEach((o) => {
+  o.addEventListener("click", () => {
+    applyTheme(o.dataset.theme, true);
+    el.themePanel.classList.add("hidden");
+  });
+});
+document.addEventListener("click", (e) => {
+  if (!el.themePanel.classList.contains("hidden") && !el.themePanel.contains(e.target) && e.target !== el.themeBtn) {
+    el.themePanel.classList.add("hidden");
+  }
 });
 
 // ---------- init ----------
-applyTheme(localStorage.getItem(THEME_KEY) || "minimal"); // 默认极简黑白灰
+applyTheme(localStorage.getItem(THEME_KEY) || "classic"); // 默认经典蓝
 applyMode();
 fillSubjectTypes();
 updateAutoExamUI();

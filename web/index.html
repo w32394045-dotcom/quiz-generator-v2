@@ -6,7 +6,7 @@
 <title>AI 出题系统</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=8">
+<link rel="stylesheet" href="/static/style.css?v=11">
 <script>
   window.MathJax = {
     tex: {
@@ -43,13 +43,32 @@
       <p class="subtitle">单题练习 / 整套试卷，AI 一键生成、批改、保存</p>
     </div>
     <button id="chat-btn" class="btn-ghost header-btn" title="AI 聊天：不会哪道问哪道">💬 聊天</button>
-    <button id="theme-btn" class="btn-ghost header-btn" title="切换极简黑白灰 / 彩色主题">🎨 彩色</button>
+    <button id="theme-btn" class="btn-ghost header-btn" title="主题选择">🎨 主题</button>
     <button id="settings-btn" class="btn-ghost header-btn" title="配置 API Key 与模型">⚙️ 设置</button>
   </header>
 
-  <main>
-    <!-- ============ 参数表单 ============ -->
+  <!-- 主题选择面板 -->
+  <div id="theme-panel" class="theme-panel hidden">
+    <div class="theme-opt active" data-theme="classic">
+      <span class="theme-swatch swatch-classic"></span>经典蓝<span class="hint">默认</span>
+    </div>
+    <div class="theme-opt" data-theme="sakura">
+      <span class="theme-swatch swatch-sakura"></span>樱花粉
+    </div>
+    <div class="theme-opt" data-theme="sunset">
+      <span class="theme-swatch swatch-sunset"></span>落日黄
+    </div>
+    <div class="theme-opt" data-theme="minimal">
+      <span class="theme-swatch swatch-minimal"></span>极简黑白<span class="hint">柔和版</span>
+    </div>
+  </div>
+
+  <main class="layout">
+    <div class="layout-left">
+    <!-- ============ 出题控制台 ============ -->
     <section class="card form-card">
+      <div class="form-section">
+      <div class="form-section-title">📋 基础设置</div>
       <div class="form-grid">
 
         <div class="field">
@@ -109,6 +128,12 @@
           </div>
         </div>
 
+      </div>
+      </div>
+
+      <div class="form-section">
+      <div class="form-section-title">🧩 题型设置</div>
+
         <!-- ===== 单题练习模式 ===== -->
         <div id="practice-block" class="span-2">
           <div class="form-grid">
@@ -167,6 +192,11 @@
           </div>
         </div>
 
+      </div>
+
+      <div class="form-section">
+      <div class="form-section-title">⚙️ 高级选项</div>
+      <div class="form-grid">
         <div class="field span-2">
           <label>自定义出题要求 <span class="hint">(可选，优先级最高)</span></label>
           <textarea id="custom-desc" class="input textarea" rows="2"
@@ -182,6 +212,7 @@
         </div>
 
       </div>
+      </div>
 
       <button id="generate-btn" class="btn-primary">
         <span class="btn-text">✨ 开始出题</span>
@@ -190,6 +221,17 @@
       <p id="error-msg" class="error hidden"></p>
     </section>
 
+    <!-- ============ 卷子记录（左栏） ============ -->
+    <section id="history" class="card history-card hidden">
+      <div class="history-head">
+        <h2>📚 卷子记录 <span id="history-count" class="meta"></span></h2>
+        <span class="hint">每次出题都会自动保存，未作答也会记录</span>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+
+    </div>
+    <div class="layout-right">
     <!-- ============ 结果区 ============ -->
     <section id="results" class="hidden">
       <div class="results-bar">
@@ -211,15 +253,7 @@
         <span id="grade-hint" class="grade-hint">先完成答题，再让 AI 批改</span>
       </div>
     </section>
-
-    <!-- ============ 卷子记录 ============ -->
-    <section id="history" class="card history-card hidden">
-      <div class="history-head">
-        <h2>📚 卷子记录 <span id="history-count" class="meta"></span></h2>
-        <span class="hint">每次出题都会自动保存，未作答也会记录</span>
-      </div>
-      <div id="history-list" class="history-list"></div>
-    </section>
+    </div>
   </main>
 
   <footer class="footer">
@@ -402,6 +436,7 @@
   </div>
   <div class="term-body">
     <div class="term-sec-label">实时输出（AI 正在吐的内容）</div>
+    <div id="term-cot" class="term-stream term-cot">（思考链未开启）</div>
     <div id="term-stream" class="term-stream">等待任务…</div>
     <div class="term-sec-label">事件日志</div>
     <div id="term-log" class="term-log"></div>
@@ -416,6 +451,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script defer src="/static/vendor/html2pdf.bundle.min.js?v=1"></script>
-<script src="/static/app.js?v=8"></script>
+<script src="/static/app.js?v=10"></script>
 </body>
 </html>

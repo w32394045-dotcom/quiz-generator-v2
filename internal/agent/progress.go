@@ -16,7 +16,8 @@ type ProgressEvent struct {
 type StreamSnapshot struct {
 	Kind  string    `json:"kind"` // main/review/revise/memory
 	Label string    `json:"label"`
-	Text  string    `json:"text"`
+	Text  string    `json:"text"` // 最终输出（content）
+	Cot   string    `json:"cot"`  // 思考链（reasoning_content）
 	Since time.Time `json:"since"`
 }
 
@@ -108,6 +109,23 @@ func (r *ProgressRecorder) StreamAppend(text string) {
 		runes = runes[len(runes)-maxStreamLen:]
 	}
 	r.stream.Text = string(runes)
+}
+
+// StreamAppendCot 追加思考链内容（截断保护）。
+func (r *ProgressRecorder) StreamAppendCot(text string) {
+	if text == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.streamOn {
+		return
+	}
+	runes := []rune(r.stream.Cot + text)
+	if len(runes) > maxStreamLen {
+		runes = runes[len(runes)-maxStreamLen:]
+	}
+	r.stream.Cot = string(runes)
 }
 
 // StreamEnd 结束当前输出流。
