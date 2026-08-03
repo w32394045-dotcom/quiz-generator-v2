@@ -1,0 +1,259 @@
+package handler
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"quiz-generator/internal/provider"
+	"quiz-generator/internal/search"
+	"quiz-generator/internal/store"
+)
+
+var validLevels = map[string]bool{"小学": true, "初中": true, "高中": true, "大学": true}
+var validTypes = map[string]bool{"choice": true, "fill": true, "essay": true, "image": true, "mixed": true}
+var validDifficulties = map[string]bool{"easy": true, "medium": true, "hard": true}
+var validModes = map[string]bool{"practice": true, "exam": true}
+
+// validGrades maps each level to its concrete grades.
+var validGrades = map[string]map[string]bool{
+	"小学": {"一年级": true, "二年级": true, "三年级": true, "四年级": true, "五年级": true, "六年级": true},
+	"初中": {"初一": true, "初二": true, "初三": true},
+	"高中": {"高一": true, "高二": true, "高三": true},
+	"大学": {"大一": true, "大二": true, "大三": true, "大四": true},
+}
+
+type generateRequest struct {
+	Provider     string                `json:"provider"`
+	Level        string                `json:"level"`
+	Grade        string                `json:"grade"`
+	Subject      string                `json:"subject"`
+	CustomDesc   string                `json:"custom_desc"`
+	Count        int                   `json:"count"`
+	Mode         string                `json:"mode"`         // practice / exam
+	Types        []string              `json:"types"`        // 练习模式允许题型
+	SubjectTypes []string              `json:"subject_types"` // 练习模式学科专有题型
+	TypeConfig   []provider.TypeConfig `json:"type_config"`  // 试卷模式题型配置
+	Difficulty   string                `json:"difficulty"`
+	UseSearch    bool                  `json:"use_search"`
+}
+
+type generateResponse struct {
+	Questions  []provider.Question `json:"questions"`
+	PaperID    string              `json:"paper_id"`
+	Provider   string              `json:"provider"`
+	Model      string              `json:"model"`
+	SearchUsed bool                `json:"search_used"`
+	Mode       string              `json:"mode"`
+	PaperTitle string              `json:"paper_title,omitempty"`
+	TotalScore float64             `json:"total_score,omitempty"`
+	Sections   []store.SectionMeta `json:"sections,omitempty"`
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+// HandleGenerate is the POST /api/generate entry point.
+func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var greq generateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&greq); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是有效 JSON: "+err.Error())
+		return
+	}
+	if msg := validate(&greq); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	// Snapshot provider/tavily under lock (settings may hot-reload).
+	s.mu.RLock()
+	p, ok := s.providers[greq.Provider]
+	tavily := s.tavily
+	s.mu.RUnlock()
+	if !ok {
+		writeError(w, http.StatusBadRequest, "未知厂商: "+greq.Provider)
+		return
+	}
+
+	qreq := &provider.QuizRequest{
+		EducationLevel: greq.Level,
+		Grade:          greq.Grade,
+		Subject:        greq.Subject,
+		CustomDesc:     greq.CustomDesc,
+		QuestionCount:  greq.Count,
+		QuestionType:   strings.Join(greq.Types, ","),
+		TypeConfig:     greq.TypeConfig,
+		SubjectTypes:   greq.SubjectTypes,
+		Difficulty:     greq.Difficulty,
+		Mode:           greq.Mode,
+	}
+
+	// Optional Tavily research pass.
+	if greq.UseSearch && tavily.Available() {
+		results, err := tavily.Search(r.Context(), provider.BuildSearchQuery(qreq))
+		if err != nil {
+			// Search is an enhancement, not a hard dependency: log and continue.
+			log.Printf("tavily search failed: %v", err)
+		} else {
+			qreq.SearchContext = search.FormatResults(results)
+		}
+	}
+
+	// 无总超时上限：Provider 内部流式接收，60s 活动检测兜底卡死。
+	// 客户端断开时 r.Context() 自动取消。
+	start := time.Now()
+	resp, err := p.GenerateQuiz(r.Context(), qreq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	log.Printf("[generate] provider=%s level=%s subject=%s count=%d took=%s",
+		greq.Provider, greq.Level, greq.Subject, greq.Count, time.Since(start).Round(time.Millisecond))
+
+	if resp == nil || len(resp.Questions) == 0 {
+		writeError(w, http.StatusBadGateway, "AI 没有返回任何题目，请重试")
+		return
+	}
+
+	// 每次生成都保存卷子记录 — 即使未作答也完整记录。
+	paper := &store.Paper{
+		Provider:   p.Name(),
+		Model:      s.modelOf(greq.Provider),
+		Level:      greq.Level,
+		Grade:      greq.Grade,
+		Subject:    greq.Subject,
+		Custom:     greq.CustomDesc,
+		Type:       strings.Join(greq.Types, ","),
+		Difficulty: greq.Difficulty,
+		SearchUsed: greq.UseSearch && tavily.Available(),
+		Questions:  resp.Questions,
+		ExamMode:   greq.Mode == "exam",
+		PaperTitle: resp.PaperTitle,
+		TotalScore: resp.TotalScore,
+		TypeConfig: greq.TypeConfig,
+		Sections:   sectionMetaFrom(resp.Sections),
+	}
+	if err := s.papers.Save(paper); err != nil {
+		log.Printf("[generate] 保存卷子失败: %v", err)
+	}
+
+	out := generateResponse{
+		Questions:  resp.Questions,
+		PaperID:    paper.ID,
+		Provider:   p.Name(),
+		Model:      s.modelOf(greq.Provider),
+		SearchUsed: greq.UseSearch && tavily.Available(),
+		Mode:       greq.Mode,
+		PaperTitle: resp.PaperTitle,
+		TotalScore: resp.TotalScore,
+		Sections:   paper.Sections,
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sectionMetaFrom converts AI sections into 1-based question index ranges
+// matching the flattened question list.
+func sectionMetaFrom(sections []provider.Section) []store.SectionMeta {
+	start := 1
+	var out []store.SectionMeta
+	for _, sec := range sections {
+		n := len(sec.Questions)
+		if n == 0 {
+			continue
+		}
+		out = append(out, store.SectionMeta{
+			Name:         sec.Name,
+			Instructions: sec.Instructions,
+			StartIdx:     start,
+			EndIdx:       start + n - 1,
+		})
+		start += n
+	}
+	return out
+}
+
+func validate(g *generateRequest) string {
+	if g.Provider == "" {
+		return "请选择 AI 厂商"
+	}
+	if !validLevels[g.Level] {
+		return "请选择正确的学段"
+	}
+	if g.Grade != "" && !validGrades[g.Level][g.Grade] {
+		return "年级与学段不匹配"
+	}
+	if g.CustomDesc == "" && g.Subject == "" {
+		return "请选择学科或填写自定义描述"
+	}
+	if !validModes[g.Mode] {
+		g.Mode = "practice"
+	}
+	if !validDifficulties[g.Difficulty] {
+		g.Difficulty = "medium"
+	}
+	switch g.Mode {
+	case "practice":
+		for _, t := range g.Types {
+			if !validTypes[t] {
+				return "无效的题型: " + t
+			}
+		}
+		for _, st := range g.SubjectTypes {
+			if !provider.SubjectTypeValid(g.Subject, st) {
+				return "无效的学科专有题型: " + st
+			}
+		}
+		if g.Count < 1 || g.Count > 20 {
+			return "题目数量需在 1-20 之间"
+		}
+	case "exam":
+		var total int
+		for _, tc := range g.TypeConfig {
+			if tc.Count <= 0 {
+				continue
+			}
+			if !validTypes[tc.QType] {
+				return "无效的题型: " + tc.QType
+			}
+			if tc.Count > 40 {
+				return "单题型题数过多（最多 40 道）"
+			}
+			if tc.Score <= 0 || tc.Score > 100 {
+				return "分值需在 1-100 之间"
+			}
+			total += tc.Count
+		}
+		if total == 0 {
+			return "请至少启用一种题型"
+		}
+		if total > 60 {
+			return "试卷总题数需在 1-60 之间"
+		}
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, errorResponse{Error: msg})
+}
+
+func (s *Server) modelOf(name string) string {
+	if cfg, ok := s.cfg.Providers[name]; ok {
+		return cfg.Model
+	}
+	return fmt.Sprintf("%s provider", name)
+}

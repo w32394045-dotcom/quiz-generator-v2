@@ -1,0 +1,201 @@
+package provider
+
+import (
+	"fmt"
+	"strings"
+)
+
+// SystemPrompt is the fixed role instruction shared by every provider.
+// It must contain the word "JSON" and the schema sample so that
+// json_object response formats and JSON prefill behave reliably.
+const SystemPrompt = `你是一位经验丰富的专业出题老师，擅长根据学生的学段和学科命制高质量题目。
+你必须严格按照下面的 JSON 格式输出题目，只输出 JSON，不要输出任何解释、前言或 markdown 代码块。
+
+JSON 格式（唯一允许的输出格式）:
+` + JSONSchema + `
+
+字段说明:
+- type: 只能是 "choice"(选择题) "fill"(填空题) "essay"(问答题) 或 "image"(图形题)
+- choice 类型必须有 4 个选项，且 answer 为正确选项的字母（如 "B"）
+- fill 类型 options 为空数组，answer 为填空答案
+- essay 类型 options 为空数组，answer 为参考答案要点
+- image(图形题) 类型必须提供 svg 字段：输出标准 SVG 代码（<svg viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg">...</svg>），用 <line>/<circle>/<polygon>/<path>/<text> 等基础元素绘制几何图形/函数图像，必须带 viewBox，颜色用黑/灰/红等基础色
+- analysis 给出详细解析，帮助学生理解
+- source 一般留空字符串
+- score 为每题分值（仅整套试卷模式必须提供，练习模式可省略）
+- id 从 1 开始连续编号（整套试卷模式按大题顺序全局连续编号）
+- 题目必须贴合指定学段的认知水平，难度符合要求
+- 答案必须准确无误，解析必须与答案一致
+- LaTeX 公式必须规范：上下标用花括号（如 $x_{1}$、$x^{2}$），括号严格配对（如 \left\{ ... \right\} 或 \{ ... \}），禁止输出残缺的 { } 或 _ ^ 后缺内容的写法`
+
+// BuildUser returns the user message for a quiz request.
+func BuildUser(req *QuizRequest) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("请生成 %d 道%s难度", req.QuestionCount, DifficultyLabel[req.Difficulty]))
+	if req.CustomDesc != "" {
+		// 自定义描述优先级最高
+		if d := levelWithGrade(req); d != "" {
+			sb.WriteString("的" + d)
+		}
+		sb.WriteString("题目。\n具体要求：" + req.CustomDesc)
+	} else if req.Mode == "exam" {
+		sb.WriteString("的" + levelWithGrade(req) + req.Subject + "整套试卷。")
+		sb.WriteString("\n\n试卷结构（务必严格按照以下配置分大题输出）：")
+		var total float64
+		for _, tc := range req.TypeConfig {
+			if tc.Count <= 0 {
+				continue
+			}
+			total += float64(tc.Count) * tc.Score
+			fmt.Fprintf(&sb, "\n- %s：%d 道，每题 %g 分", typeName(tc.QType), tc.Count, tc.Score)
+		}
+		fmt.Fprintf(&sb, "\n\n试卷总分应为 %g 分，请按题型分成各大题（一、选择题 二、填空题 三、解答题...），每道题必须带 score 字段。", total)
+	} else {
+		sb.WriteString("的" + levelWithGrade(req) + req.Subject + "题目。")
+	}
+	// 学科专有题型优先：有专有题型时按专有题型出题，不再走通用类型。
+	if len(req.SubjectTypes) > 0 && req.Mode != "exam" {
+		sb.WriteString("\n\n本组题目请使用以下学科专有题型，每题底层 JSON type 由你按最合适的形式选择（选择/填空/问答/图形），严格遵循各题型规范：")
+		for _, st := range req.SubjectTypes {
+			if def := SubjectTypeDesc(req.Subject, st); def != "" {
+				fmt.Fprintf(&sb, "\n- %s：%s", st, def)
+			}
+		}
+		// 学段适配指引：同一学科在不同学段考查方式不同
+		if guide := LevelGuide(req.Subject, req.EducationLevel); guide != "" {
+			fmt.Fprintf(&sb, "\n\n学段适配（%s%s）：%s", req.EducationLevel, req.Grade, guide)
+		}
+	} else {
+		sb.WriteString("\n\n题目类型：" + typeDesc(req))
+	}
+	sb.WriteString("\n\n请直接输出符合格式要求的 JSON。")
+	if req.SearchContext != "" {
+		sb.WriteString("\n\n以下是参考资料，题目内容可以引用其中的事实，并在对应题目的 source 字段标注来源标题：\n" + req.SearchContext)
+	}
+	return sb.String()
+}
+
+// typeName maps an internal type to its Chinese name.
+func typeName(t string) string {
+	if n, ok := TypeLabel[t]; ok {
+		return n
+	}
+	return t
+}
+
+// typeDesc describes the requested question types.
+func typeDesc(req *QuizRequest) string {
+	if req.Mode == "exam" {
+		return "按上述试卷结构分大题输出"
+	}
+	var parts []string
+	for _, t := range strings.Split(req.QuestionType, ",") {
+		switch t {
+		case "choice":
+			parts = append(parts, "选择题（每题 4 个选项）")
+		case "fill":
+			parts = append(parts, "填空题")
+		case "essay":
+			parts = append(parts, "问答题")
+		case "image":
+			parts = append(parts, "图形题（输出 SVG 几何图形，必须有 svg 字段）")
+		}
+	}
+	if len(parts) == 0 {
+		return "混合题型（选择题、填空题、问答题）"
+	}
+	return "包含题型：" + strings.Join(parts, "、")
+}
+
+// levelWithGrade renders "学段+年级" naturally:
+// 小学→"小学三年级"；其余学段的年级名本身含学段→"初二/高二/大一"。
+func levelWithGrade(req *QuizRequest) string {
+	if req.Grade != "" {
+		if req.EducationLevel == "小学" {
+			return "小学" + req.Grade
+		}
+		return req.Grade
+	}
+	return req.EducationLevel
+}
+
+
+// GradeSystemPrompt instructs the AI to act as a strict grading teacher.
+// Contains "JSON" and a schema sample to satisfy json_object contracts.
+const GradeSystemPrompt = `你是一位严格而耐心的批改老师，负责批改学生试卷。
+你必须严格按照下面的 JSON 格式输出批改结果，只输出 JSON，不要输出任何解释或 markdown 代码块。
+
+JSON 格式（唯一允许的输出格式）:
+{
+  "result": {
+    "items": [
+      {
+        "id": 1,
+        "correct": true,
+        "score": 5,
+        "max_score": 5,
+        "feedback": "回答正确，思路清晰。"
+      }
+    ],
+    "total_score": 45,
+    "max_score": 50,
+    "comment": "整体评价：基础扎实，但应用题还需加强。"
+  }
+}
+
+批改规则:
+- 如果题目标注了满分分值（score），则以标注分值为准，max_score 必须等于该题满分
+- 未标注分值时：选择题/填空题每题满分 5 分；问答题每题满分 10 分
+- 逐题批改：correct 判断对错，score 给出本题得分（不超过该题满分），feedback 给出简短评语（指出错在哪、如何改进）
+- 问答题按要点给分，feedback 中说明扣分原因
+- items 必须覆盖试卷中的每一道题，id 与题目编号一致
+- total_score 为所有题目得分之和，max_score 为所有满分之和
+- comment 给出整体评价（优点 + 不足 + 建议），语言温和鼓励`
+
+// BuildGradeUser renders the questions with the student's answers.
+func BuildGradeUser(req *GradeRequest) string {
+	var sb strings.Builder
+	sb.WriteString("请批改以下试卷。\n\n")
+	for i, q := range req.Questions {
+		fmt.Fprintf(&sb, "第 %d 题 [%s]", q.ID, TypeLabel[q.Type])
+		if q.Score > 0 {
+			fmt.Fprintf(&sb, "（满分 %g 分）", q.Score)
+		}
+		fmt.Fprintf(&sb, ": %s\n", q.Stem)
+		if len(q.Options) > 0 {
+			for _, o := range q.Options {
+				fmt.Fprintf(&sb, "  %s\n", o)
+			}
+		}
+		fmt.Fprintf(&sb, "参考答案: %s\n", q.Answer)
+		if q.Analysis != "" {
+			fmt.Fprintf(&sb, "标准解析: %s\n", q.Analysis)
+		}
+		var ans string
+		if i < len(req.Answers) {
+			ans = req.Answers[i]
+		}
+		if ans == "" {
+			ans = "（未作答）"
+		}
+		fmt.Fprintf(&sb, "学生答案: %s\n\n", ans)
+	}
+	sb.WriteString("请逐题批改并输出符合格式要求的 JSON。")
+	return sb.String()
+}
+
+// BuildSearchQuery builds a Tavily search query from the request.
+func BuildSearchQuery(req *QuizRequest) string {
+	if req.CustomDesc != "" {
+		return req.CustomDesc
+	}
+	subject := req.Subject
+	if subject == "" {
+		subject = "综合"
+	}
+	parts := []string{subject, "知识点"}
+	if d := levelWithGrade(req); d != "" {
+		parts = append(parts, d)
+	}
+	return strings.Join(parts, " ")
+}

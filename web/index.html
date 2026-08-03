@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 出题系统</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<script>
+  window.MathJax = {
+    tex: {
+      inlineMath: [["$", "$"]],
+      displayMath: [["$$", "$$"]],
+      processEscapes: true,
+      // 块级长公式自动换行（字号不变），而不是缩小
+      displayOverflow: "linebreak",
+      // 公式有小错误时回退显示原文，而不是红色英文报错
+      formatError: (jax, err) => jax.math.toString()
+    },
+    svg: { fontCache: "local" },
+    options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] },
+    startup: {
+      ready: () => {
+        MathJax.startup.defaultReady();
+        MathJax.startup.promise.then(() => {
+          document.dispatchEvent(new Event("mathjax-ready"));
+        });
+      }
+    }
+  };
+</script>
+<!-- MathJax 本地内置 SVG 输出（无需 web 字体，离线完整渲染） -->
+<script defer src="/static/mathjax/tex-svg.js"></script>
+</head>
+<body>
+
+<div class="container">
+  <header class="header">
+    <div class="header-icon">📚</div>
+    <div>
+      <h1>AI 出题系统</h1>
+      <p class="subtitle">单题练习 / 整套试卷，AI 一键生成、批改、保存</p>
+    </div>
+    <button id="theme-btn" class="btn-ghost header-btn" title="切换极简黑白灰 / 彩色主题">🎨 彩色</button>
+    <button id="settings-btn" class="btn-ghost header-btn" title="配置 API Key 与模型">⚙️ 设置</button>
+  </header>
+
+  <main>
+    <!-- ============ 参数表单 ============ -->
+    <section class="card form-card">
+      <div class="form-grid">
+
+        <div class="field">
+          <label>AI 厂商</label>
+          <select id="provider" class="input">
+            <option value="">正在加载...</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>出题模式</label>
+          <div class="btn-group" id="mode-group">
+            <button class="btn-opt active" data-value="practice">📝 单题练习</button>
+            <button class="btn-opt" data-value="exam">📄 整套试卷</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>学段</label>
+          <div class="btn-group" id="level-group">
+            <button class="btn-opt active" data-value="小学">小学</button>
+            <button class="btn-opt" data-value="初中">初中</button>
+            <button class="btn-opt" data-value="高中">高中</button>
+            <button class="btn-opt" data-value="大学">大学</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>年级</label>
+          <select id="grade" class="input"></select>
+        </div>
+
+        <div class="field">
+          <label>学科</label>
+          <select id="subject" class="input">
+            <option value="数学">数学</option>
+            <option value="语文">语文</option>
+            <option value="英语">英语</option>
+            <option value="物理">物理</option>
+            <option value="化学">化学</option>
+            <option value="生物">生物</option>
+            <option value="历史">历史</option>
+            <option value="地理">地理</option>
+            <option value="政治">政治</option>
+            <option value="__custom__">✏️ 自定义学科...</option>
+          </select>
+          <input type="text" id="subject-custom" class="input hidden" placeholder="输入学科名称，如：计算机科学">
+        </div>
+
+        <div class="field">
+          <label>难度</label>
+          <div class="btn-group" id="difficulty-group">
+            <button class="btn-opt" data-value="easy">简单</button>
+            <button class="btn-opt active" data-value="medium">中等</button>
+            <button class="btn-opt" data-value="hard">困难</button>
+          </div>
+        </div>
+
+        <!-- ===== 单题练习模式 ===== -->
+        <div id="practice-block" class="span-2">
+          <div class="form-grid">
+            <div class="field">
+              <label>题目数量 <span id="count-val">10</span> 道</label>
+              <input type="range" id="count" min="1" max="20" value="10" class="slider">
+            </div>
+            <div class="field">
+              <label>题型（可多选）</label>
+              <div class="check-group" id="type-checks">
+                <label><input type="checkbox" value="choice" checked> 选择题</label>
+                <label><input type="checkbox" value="fill" checked> 填空题</label>
+                <label><input type="checkbox" value="essay" checked> 问答题</label>
+                <label class="math-only hidden"><input type="checkbox" value="image"> 📐 图形题</label>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label>学科专有题型 <span class="hint">（多选，默认全选；选中后按专业规范出题）</span></label>
+              <div class="check-group" id="subject-types"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== 整套试卷模式 ===== -->
+        <div id="exam-block" class="span-2 hidden">
+          <label>题型配置 <span class="hint">试卷总分自动计算：<b id="exam-total" class="total-badge">0</b> 分</span></label>
+          <div class="type-config">
+            <div class="tc-row">
+              <label class="tc-enable"><input type="checkbox" class="tc-on" data-type="choice" checked> 选择题</label>
+              <input type="number" class="tc-count" data-type="choice" min="1" max="40" value="10">
+              <span class="tc-x">题 ×</span>
+              <input type="number" class="tc-score" data-type="choice" min="1" max="100" value="3">
+              <span class="tc-x">分</span>
+            </div>
+            <div class="tc-row">
+              <label class="tc-enable"><input type="checkbox" class="tc-on" data-type="fill" checked> 填空题</label>
+              <input type="number" class="tc-count" data-type="fill" min="1" max="40" value="5">
+              <span class="tc-x">题 ×</span>
+              <input type="number" class="tc-score" data-type="fill" min="1" max="100" value="4">
+              <span class="tc-x">分</span>
+            </div>
+            <div class="tc-row">
+              <label class="tc-enable"><input type="checkbox" class="tc-on" data-type="essay" checked> 解答题</label>
+              <input type="number" class="tc-count" data-type="essay" min="1" max="40" value="4">
+              <span class="tc-x">题 ×</span>
+              <input type="number" class="tc-score" data-type="essay" min="1" max="100" value="10">
+              <span class="tc-x">分</span>
+            </div>
+            <div class="tc-row math-only hidden">
+              <label class="tc-enable"><input type="checkbox" class="tc-on" data-type="image"> 📐 图形题</label>
+              <input type="number" class="tc-count" data-type="image" min="1" max="40" value="2">
+              <span class="tc-x">题 ×</span>
+              <input type="number" class="tc-score" data-type="image" min="1" max="100" value="5">
+              <span class="tc-x">分</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="field span-2">
+          <label>自定义出题要求 <span class="hint">(可选，优先级最高)</span></label>
+          <textarea id="custom-desc" class="input textarea" rows="2"
+            placeholder="例如：围绕'勾股定理'出题，多出实际应用题，答案附详细解题过程"></textarea>
+        </div>
+
+        <div class="field span-2">
+          <label class="switch-label">
+            <input type="checkbox" id="use-search" class="switch-input">
+            <span class="switch-track"></span>
+            <span><strong>Tavily 联网搜索</strong> <span class="hint" id="search-hint">搜索最新资料增强题目质量</span></span>
+          </label>
+        </div>
+
+      </div>
+
+      <button id="generate-btn" class="btn-primary">
+        <span class="btn-text">✨ 开始出题</span>
+        <span class="spinner hidden"></span>
+      </button>
+      <p id="error-msg" class="error hidden"></p>
+    </section>
+
+    <!-- ============ 结果区 ============ -->
+    <section id="results" class="hidden">
+      <div class="results-bar">
+        <h2>出题结果 <span id="meta" class="meta"></span></h2>
+        <div class="results-actions">
+          <button id="refresh-btn" class="btn-ghost" title="用当前参数重新生成一张新卷子">🔄 刷新一张</button>
+          <button id="toggle-all" class="btn-ghost">📖 显示全部答案</button>
+          <button id="save-json" class="btn-ghost" title="一键保存为 JSON 文件">💾 保存 JSON</button>
+          <button id="save-html" class="btn-ghost" title="一键保存为 HTML 文件">🖥️ 保存 HTML</button>
+          <button id="export-pdf" class="btn-ghost" title="一键导出为 PDF 文件">📄 导出 PDF</button>
+          <button id="print-btn" class="btn-ghost">🖨️ 打印</button>
+        </div>
+      </div>
+      <div id="paper-head" class="paper-head hidden"></div>
+      <div id="summary-bubble" class="summary-bubble hidden"></div>
+      <div id="question-list" class="question-list"></div>
+      <div class="grade-bar">
+        <button id="grade-btn" class="btn-primary btn-grade" disabled><span class="btn-text">✍️ 提交批改</span></button>
+        <span id="grade-hint" class="grade-hint">先完成答题，再让 AI 批改</span>
+      </div>
+    </section>
+
+    <!-- ============ 卷子记录 ============ -->
+    <section id="history" class="card history-card hidden">
+      <div class="history-head">
+        <h2>📚 卷子记录 <span id="history-count" class="meta"></span></h2>
+        <span class="hint">每次出题都会自动保存，未作答也会记录</span>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>Powered by DeepSeek · OpenAI · Gemini · Claude · Tavily</p>
+  </footer>
+</div>
+
+<!-- ============ 设置弹窗 ============ -->
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-box card">
+    <div class="modal-head">
+      <h2>⚙️ 设置</h2>
+      <button id="settings-close" class="btn-ghost">✕</button>
+    </div>
+    <div class="modal-scroll" id="settings-body">
+      <p class="hint">API Key 仅保存在本地 config.json，不会显示回填</p>
+      <div id="settings-providers"></div>
+      <div class="set-provider backup-box">
+        <h3>💾 卷子备份</h3>
+        <p class="hint">把全部卷子记录导出为单个 JSON 文件（可存到手机/电脑）；换机或误删后导入恢复，已存在的卷子自动跳过</p>
+        <div class="backup-actions">
+          <button id="backup-export" class="btn-ghost">⬇️ 导出备份</button>
+          <button id="backup-import" class="btn-ghost">📥 导入恢复</button>
+          <input type="file" id="backup-file" accept=".json,application/json" class="hidden">
+        </div>
+        <p id="backup-msg" class="hint hidden"></p>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="settings-save" class="btn-primary btn-grade">💾 保存设置</button>
+      <span class="hint">保存后立即生效，无需重启</span>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 几何图放大预览（长按触发）============ -->
+<div id="fig-modal" class="modal hidden">
+  <div class="modal-box card fig-box">
+    <div class="modal-head">
+      <h2>📐 几何图预览 <span class="hint">画笔仅本地涂鸦，不会上传</span></h2>
+      <button id="fig-close" class="btn-ghost">✕</button>
+    </div>
+    <div class="fig-stage">
+      <div id="fig-svg-wrap"></div>
+      <canvas id="fig-canvas"></canvas>
+    </div>
+    <div class="fig-tools">
+      <button id="fig-pen" class="btn-ghost">✏️ 画笔：关</button>
+      <button id="fig-clear" class="btn-ghost">🗑️ 清空涂鸦</button>
+      <button id="fig-download" class="btn-ghost">⬇️ 下载图片</button>
+      <select id="fig-color" class="fig-color">
+        <option value="#111111">黑</option>
+        <option value="#d11">红</option>
+        <option value="#16a">蓝</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script defer src="/static/vendor/html2pdf.bundle.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
