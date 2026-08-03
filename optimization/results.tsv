@@ -1,1 +1,3 @@
 timestamp	commit	skill	old_score	new_score	status	dimension	note	eval_mode
+2026-08-03T10:15	baseline	subject-types-prompt	-	62.1	baseline	-	初始基线：P2完形数量失控+跑偏	full_test
+2026-08-03T10:25	HEAD	subject-types-prompt	62.1	68.6	keep	dim8效果	数量硬约束+1题=1短文；P2修复，P1题型严格性遗留	full_test

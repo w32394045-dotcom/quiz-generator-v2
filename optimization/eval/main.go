@@ -24,6 +24,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	// 测试场景关闭思考模式（加速且聚焦题型规范本身）
+	ds := cfg.Providers["deepseek"]
+	ds.ReasoningEffort = ""
+	cfg.Providers["deepseek"] = ds
 	p := handler.BuildProviders(cfg)["deepseek"]
 
 	tests := []struct {
