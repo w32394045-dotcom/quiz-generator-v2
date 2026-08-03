@@ -15,6 +15,7 @@ type QuizRequest struct {
 	Difficulty     string // easy / medium / hard
 	Mode           string // practice(单题练习) / exam(整套试卷)
 	SearchContext  string // Tavily 搜索结果（可为空）
+	MemoryContext  string // 历史经验注入（快速/精致模式都注入，可为空）
 }
 
 // TypeConfig configures one question type in exam mode.
@@ -55,8 +56,9 @@ type QuizResponse struct {
 
 // GradeRequest carries the questions and the student's answers for grading.
 type GradeRequest struct {
-	Questions []Question `json:"questions"`
-	Answers   []string   `json:"answers"`
+	Questions     []Question `json:"questions"`
+	Answers       []string   `json:"answers"`
+	MemoryContext string     `json:"memory_context,omitempty"` // 历史经验注入
 }
 
 // GradeItem is the per-question grading feedback.
@@ -104,6 +106,8 @@ type Provider interface {
 	GradeQuiz(ctx context.Context, req *GradeRequest) (*GradeResult, error)
 	// ChatStream 自由对话（流式），不强制 JSON 输出。
 	ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error
+	// JSONChat 单轮强制 JSON 输出（供 agent 编排器做主模型调用）。
+	JSONChat(ctx context.Context, system, user string) (string, error)
 }
 
 // JSONSchema is embedded into system prompts to force structured output.

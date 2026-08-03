@@ -20,6 +20,18 @@ type Config struct {
 	Server    ServerConfig              `json:"server"`
 	Providers map[string]ProviderConfig `json:"providers"`
 	Tavily    TavilyConfig              `json:"tavily"`
+	Agent     AgentConfig               `json:"agent"`
+}
+
+// AgentConfig 控制 agentic review 工作流（精致模式/快速模式）。
+type AgentConfig struct {
+	GenMode           string `json:"gen_mode"`             // quick / refined
+	GradeMode         string `json:"grade_mode"`           // quick / refined
+	GenReviewRounds   int    `json:"gen_review_rounds"`    // 2-20
+	GradeReviewRounds int    `json:"grade_review_rounds"`  // 2-20
+	GenMemoryTokens   int    `json:"gen_memory_tokens"`    // 500-10000
+	GradeMemoryTokens int    `json:"grade_memory_tokens"`  // 500-10000
+	AutoExamMode      bool   `json:"auto_exam_mode"`       // 全 AI 出卷
 }
 
 type ServerConfig struct {
@@ -77,6 +89,25 @@ func Load(path string) (*Config, error) {
 	if cfg.Tavily.MaxResults <= 0 {
 		cfg.Tavily.MaxResults = 5
 	}
+	// Agent 配置兜底
+	if cfg.Agent.GenMode == "" {
+		cfg.Agent.GenMode = "quick"
+	}
+	if cfg.Agent.GradeMode == "" {
+		cfg.Agent.GradeMode = "quick"
+	}
+	if cfg.Agent.GenReviewRounds < 2 {
+		cfg.Agent.GenReviewRounds = 3
+	}
+	if cfg.Agent.GradeReviewRounds < 2 {
+		cfg.Agent.GradeReviewRounds = 2
+	}
+	if cfg.Agent.GenMemoryTokens < 500 {
+		cfg.Agent.GenMemoryTokens = 3000
+	}
+	if cfg.Agent.GradeMemoryTokens < 500 {
+		cfg.Agent.GradeMemoryTokens = 3000
+	}
 	return applyEnv(cfg), nil
 }
 
@@ -90,6 +121,15 @@ func defaultConfig() *Config {
 			"claude":   {BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-4-5-20250901"},
 		},
 		Tavily: TavilyConfig{BaseURL: "https://api.tavily.com", MaxResults: 5},
+		Agent: AgentConfig{
+			GenMode:           "quick",
+			GradeMode:         "quick",
+			GenReviewRounds:   3,
+			GradeReviewRounds: 2,
+			GenMemoryTokens:   3000,
+			GradeMemoryTokens: 3000,
+			AutoExamMode:      false,
+		},
 	}
 }
 

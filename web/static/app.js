@@ -70,6 +70,7 @@ const el = {
   chatSettingsClose: $("chat-settings-close"),
   chatCtx: $("chat-ctx"),
   chatCtxVal: $("chat-ctx-val"),
+  chatCtxAll: $("chat-ctx-all"),
   chatTemp: $("chat-temp"),
   chatTempVal: $("chat-temp-val"),
   chatTopP: $("chat-topp"),
@@ -89,12 +90,33 @@ const el = {
   chatPaperModalList: $("chat-paper-modal-list"),
   askMenu: $("ask-menu"),
   askMenuItem: $("ask-menu-item"),
+  termModal: $("term-modal"),
+  termClose: $("term-close"),
+  termLog: $("term-log"),
+  termStatus: $("term-status"),
   settingsModal: $("settings-modal"),
   settingsClose: $("settings-close"),
   settingsSave: $("settings-save"),
   settingsProviders: $("settings-providers"),
+  agentGenMode: $("agent-gen-mode"),
+  agentGradeMode: $("agent-grade-mode"),
+  agentGenRounds: $("agent-gen-rounds"),
+  agentGenRoundsVal: $("agent-gen-rounds-val"),
+  agentGradeRounds: $("agent-grade-rounds"),
+  agentGradeRoundsVal: $("agent-grade-rounds-val"),
+  agentGenMem: $("agent-gen-mem"),
+  agentGenMemVal: $("agent-gen-mem-val"),
+  agentGenMemCur: $("agent-gen-mem-cur"),
+  agentGenCompress: $("agent-gen-compress"),
+  agentGradeMem: $("agent-grade-mem"),
+  agentGradeMemVal: $("agent-grade-mem-val"),
+  agentGradeMemCur: $("agent-grade-mem-cur"),
+  agentGradeCompress: $("agent-grade-compress"),
+  agentAutoExam: $("agent-auto-exam"),
   toast: $("toast"),
 };
+
+let agentConfig = null; // {gen_mode, grade_mode, rounds..., auto_exam_mode}
 
 const TYPE_LABELS = { choice: "选择题", fill: "填空题", essay: "解答题", image: "图形题" };
 
@@ -177,6 +199,7 @@ async function loadProviders() {
     const res = await fetch("/api/config/providers");
     const data = await res.json();
     if (data && Array.isArray(data.providers)) providerCache = data.providers; // 供聊天模型下拉复用
+    if (data && data.agent) agentConfig = data.agent;
     el.provider.innerHTML = "";
     const configured = data.providers.filter((p) => p.configured);
     const list = configured.length ? configured : data.providers;
@@ -298,22 +321,29 @@ function collectParams() {
     difficulty: getDifficulty(),
     use_search: el.useSearch.checked,
   };
+  const autoExam = !!(agentConfig && agentConfig.auto_exam_mode);
   if (mode === "exam") {
-    const typeConfig = [];
-    let total = 0;
-    el.examBlock.querySelectorAll(".tc-row").forEach((row) => {
-      if (!row.querySelector(".tc-on").checked) return;
-      const qtype = row.querySelector(".tc-on").dataset.type;
-      const count = parseInt(row.querySelector(".tc-count").value, 10) || 0;
-      const score = parseFloat(row.querySelector(".tc-score").value) || 0;
-      if (count > 0 && score > 0) {
-        typeConfig.push({ qtype, count, score });
-        total += count;
-      }
-    });
-    if (!typeConfig.length) throw new Error("请至少启用一种题型并填写题数/分值");
-    body.count = total;
-    body.type_config = typeConfig;
+    // 全 AI 出卷：题量为 0（AI 决定）时跳过题型配置
+    if (autoExam && parseInt(el.count.value, 10) === 0) {
+      body.count = 0;
+      body.type_config = [];
+    } else {
+      const typeConfig = [];
+      let total = 0;
+      el.examBlock.querySelectorAll(".tc-row").forEach((row) => {
+        if (!row.querySelector(".tc-on").checked) return;
+        const qtype = row.querySelector(".tc-on").dataset.type;
+        const count = parseInt(row.querySelector(".tc-count").value, 10) || 0;
+        const score = parseFloat(row.querySelector(".tc-score").value) || 0;
+        if (count > 0 && score > 0) {
+          typeConfig.push({ qtype, count, score });
+          total += count;
+        }
+      });
+      if (!typeConfig.length) throw new Error("请至少启用一种题型并填写题数/分值");
+      body.count = total;
+      body.type_config = typeConfig;
+    }
   } else {
     const types = [...el.typeChecks.querySelectorAll("input:checked")].map((c) => c.value);
     if (!types.length) throw new Error("请至少勾选一种题型");
@@ -1119,6 +1149,7 @@ async function openSettings() {
   el.settingsProviders.appendChild(tavily);
 
   el.settingsModal.classList.remove("hidden");
+  fillAgentSettingsUI();
 }
 
 el.settingsSave.addEventListener("click", async () => {
@@ -1165,6 +1196,17 @@ el.settingsSave.addEventListener("click", async () => {
     }
   });
 
+  // AI 工作流配置
+  body.agent = {
+    gen_mode: el.agentGenMode.value,
+    grade_mode: el.agentGradeMode.value,
+    gen_review_rounds: parseInt(el.agentGenRounds.value, 10),
+    grade_review_rounds: parseInt(el.agentGradeRounds.value, 10),
+    gen_memory_tokens: parseInt(el.agentGenMem.value, 10),
+    grade_memory_tokens: parseInt(el.agentGradeMem.value, 10),
+    auto_exam_mode: el.agentAutoExam.checked,
+  };
+
   try {
     const res = await fetch("/api/config/providers", {
       method: "PUT",
@@ -1177,11 +1219,105 @@ el.settingsSave.addEventListener("click", async () => {
       return;
     }
     el.settingsModal.classList.add("hidden");
+    if (data && data.agent) agentConfig = data.agent;
     await loadProviders();
+    updateAutoExamUI();
     showToast("设置已保存并生效 ✅");
   } catch (err) {
     showError("网络错误: " + err.message);
   }
+});
+
+// ---------- AI 工作流设置（精致审查模式 + 经验 Memory） ----------
+function fillAgentSettingsUI() {
+  if (!agentConfig) return;
+  el.agentGenMode.value = agentConfig.gen_mode || "quick";
+  el.agentGradeMode.value = agentConfig.grade_mode || "quick";
+  el.agentGenRounds.value = agentConfig.gen_review_rounds || 3;
+  el.agentGenRoundsVal.textContent = agentConfig.gen_review_rounds || 3;
+  el.agentGradeRounds.value = agentConfig.grade_review_rounds || 2;
+  el.agentGradeRoundsVal.textContent = agentConfig.grade_review_rounds || 2;
+  el.agentGenMem.value = agentConfig.gen_memory_tokens || 3000;
+  el.agentGenMemVal.textContent = agentConfig.gen_memory_tokens || 3000;
+  el.agentGradeMem.value = agentConfig.grade_memory_tokens || 3000;
+  el.agentGradeMemVal.textContent = agentConfig.grade_memory_tokens || 3000;
+  el.agentAutoExam.checked = !!agentConfig.auto_exam_mode;
+  refreshMemoryStatus();
+}
+
+async function refreshMemoryStatus() {
+  try {
+    const res = await fetch("/api/memory/status");
+    const data = await res.json();
+    if (data.gen) {
+      el.agentGenMemCur.textContent = data.gen.tokens;
+      el.agentGenCompress.classList.toggle("hidden", !data.gen.over);
+      if (data.gen.over) el.agentGenMemCur.style.color = "var(--warn)";
+      else el.agentGenMemCur.style.color = "";
+    }
+    if (data.grade) {
+      el.agentGradeMemCur.textContent = data.grade.tokens;
+      el.agentGradeCompress.classList.toggle("hidden", !data.grade.over);
+      if (data.grade.over) el.agentGradeMemCur.style.color = "var(--warn)";
+      else el.agentGradeMemCur.style.color = "";
+    }
+  } catch { /* 忽略 */ }
+}
+
+async function compressMemory(kind) {
+  try {
+    showToast("正在压缩经验，请稍候...");
+    const res = await fetch("/api/memory/compress/" + kind, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      showError(data.error || "压缩失败");
+      return;
+    }
+    showToast(`经验已压缩：${data.tokens} tokens ✅`);
+    refreshMemoryStatus();
+  } catch (err) {
+    showError("网络错误: " + err.message);
+  }
+}
+
+[el.agentGenRounds, el.agentGradeRounds, el.agentGenMem, el.agentGradeMem].forEach((s) => {
+  s.addEventListener("input", () => {
+    const val = s.value;
+    if (s === el.agentGenRounds) el.agentGenRoundsVal.textContent = val;
+    if (s === el.agentGradeRounds) el.agentGradeRoundsVal.textContent = val;
+    if (s === el.agentGenMem) el.agentGenMemVal.textContent = val;
+    if (s === el.agentGradeMem) el.agentGradeMemVal.textContent = val;
+  });
+});
+el.agentGenCompress.addEventListener("click", () => compressMemory("gen"));
+el.agentGradeCompress.addEventListener("click", () => compressMemory("grade"));
+
+// 全 AI 出卷：题目数量 slider 支持 0（AI 决定）；试卷模式分值由 AI 决定
+function updateAutoExamUI() {
+  const auto = !!(agentConfig && agentConfig.auto_exam_mode);
+  el.count.min = auto ? "0" : "1";
+  if (auto) {
+    // 开启全 AI 时自动清空题量 = AI 决定
+    el.count.value = 0;
+    el.countVal.textContent = "0（AI 决定）";
+  } else {
+    // 关闭后恢复默认 10
+    if (parseInt(el.count.value, 10) === 0) el.count.value = 10;
+    el.countVal.textContent = el.count.value;
+  }
+  // 试卷模式：全 AI 时禁用分值输入，总分显示"AI 决定"
+  el.examBlock.querySelectorAll(".tc-score").forEach((s) => {
+    s.disabled = auto;
+  });
+  if (auto) {
+    el.examTotal.textContent = "AI 决定";
+  } else {
+    updateExamTotal();
+  }
+}
+el.count.addEventListener("input", () => {
+  const v = parseInt(el.count.value, 10);
+  el.countVal.textContent = v === 0 ? "0 (AI 决定)" : v;
 });
 
 // ---------- 备份 / 恢复 ----------
@@ -1403,6 +1539,16 @@ function richText(text) {
   return span;
 }
 
+// 流式渲染防抖（500ms 内最多渲染一次，避免高频重建气泡导致 MathJax 失败）
+let chatLastTypeset = 0;
+function throttledTypeset(node) {
+  const now = Date.now();
+  if (now - chatLastTypeset > 500) {
+    chatLastTypeset = now;
+    typeset(node);
+  }
+}
+
 // typeset 让 MathJax 渲染容器内新加入的公式（加载失败/解析失败时保持原文）。
 function typeset(container) {
   if (!container) return;
@@ -1458,6 +1604,7 @@ function loadChatSettings() {
     reasoning: d.reasoning || "",
     use_search: !!d.use_search,
     context_msgs: d.context_msgs || 10,
+    context_all: !!d.context_all, // ∞ 发送全部历史消息
     temperature: d.temperature != null ? d.temperature : 0.7,
     top_p: d.top_p != null ? d.top_p : 1,
     system: d.system || CHAT_DEFAULT_SYSTEM,
@@ -1470,7 +1617,9 @@ function applyChatSettingsUI(s) {
   el.chatReasoning.value = s.reasoning;
   el.chatSearch.checked = s.use_search;
   el.chatCtx.value = s.context_msgs;
-  el.chatCtxVal.textContent = s.context_msgs;
+  el.chatCtxVal.textContent = s.context_all ? "∞" : s.context_msgs;
+  el.chatCtxAll.checked = !!s.context_all;
+  el.chatCtx.disabled = !!s.context_all;
   el.chatTemp.value = s.temperature;
   el.chatTempVal.textContent = s.temperature;
   el.chatTopP.value = s.top_p;
@@ -1542,12 +1691,24 @@ function renderChatModelSelect() {
   }
 }
 
+// 只同步模型下拉的选中值（不碰滑块等控件，避免拖动中被重置）
+function syncChatModelSelect() {
+  if (!el.chatModel.options.length) return;
+  if (el.chatModel.querySelector(`option[value="${cssEsc(chatSettings.model)}"]`)) {
+    el.chatModel.value = chatSettings.model;
+  } else {
+    el.chatModel.selectedIndex = 0;
+    chatSettings.model = el.chatModel.value;
+    saveChatSettings(chatSettings);
+  }
+}
+
 async function buildChatModelSelect() {
   // 立即用缓存渲染（不等网络）
   if (providerCache && providerCache.length) {
     el.chatModel.innerHTML = "";
     renderChatModelSelect();
-    applyChatSettingsUI(chatSettings);
+    syncChatModelSelect();
   }
   // 后台 fetch 刷新厂商数据 + 失败重试
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -1562,7 +1723,7 @@ async function buildChatModelSelect() {
         providerCache = data.providers;
         el.chatModel.innerHTML = "";
         renderChatModelSelect();
-        applyChatSettingsUI(chatSettings);
+        syncChatModelSelect(); // 只更新模型下拉，不重置滑块（防拖动抖动）
         loadProviderModels(); // 后台拉全模型列表，完成后刷新
       }
       return;
@@ -1629,9 +1790,10 @@ async function sendChatMessage(content) {
   const ai = appendChatMsg("assistant", "", true);
   const [provider, model] = (chatSettings.model || "deepseek|").split("|");
 
-  // 上下文截断：保留最后 N 条（不含 system）
+  // 上下文：∞ 全部历史 / 否则保留最后 N 条
   const N = chatSettings.context_msgs;
-  const msgs = chatSession.messages.slice(-N).map((m) => ({ role: m.role, content: m.content }));
+  const src = chatSettings.context_all ? chatSession.messages : chatSession.messages.slice(-N);
+  const msgs = src.map((m) => ({ role: m.role, content: m.content }));
 
   chatStreaming = true;
   el.chatSend.disabled = true;
@@ -1681,7 +1843,8 @@ async function sendChatMessage(content) {
             acc += j.delta;
             ai.bubble.textContent = "";
             ai.bubble.appendChild(richText(acc));
-            typeset(ai.bubble);
+            // 流式期间防抖渲染（500ms），避免高频重建气泡导致 MathJax 渲染失败
+            throttledTypeset(ai.bubble);
             el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
           } else if (j.error) {
             throw new Error(j.error);
@@ -1694,6 +1857,10 @@ async function sendChatMessage(content) {
     if (!acc) throw new Error("AI 没有返回内容，请重试");
     chatSession.messages.push({ role: "assistant", content: acc });
     saveChatSession();
+    // 流结束：最终渲染一次完整公式
+    ai.bubble.textContent = "";
+    ai.bubble.appendChild(richText(acc));
+    typeset(ai.bubble);
   } catch (err) {
     ai.wrap.classList.remove("streaming");
     const errEl = document.createElement("div");
@@ -1857,6 +2024,12 @@ function bindChatSlider(input, valEl, fmt) {
     saveChatSettings(chatSettings);
   });
 }
+el.chatCtxAll.addEventListener("change", () => {
+  chatSettings.context_all = el.chatCtxAll.checked;
+  el.chatCtx.disabled = chatSettings.context_all;
+  el.chatCtxVal.textContent = chatSettings.context_all ? "∞" : el.chatCtx.value;
+  saveChatSettings(chatSettings);
+});
 bindChatSlider(el.chatCtx, el.chatCtxVal, (v) => v);
 bindChatSlider(el.chatTemp, el.chatTempVal, (v) => parseFloat(v).toFixed(1));
 bindChatSlider(el.chatTopP, el.chatTopPVal, (v) => parseFloat(v).toFixed(2));
@@ -1864,10 +2037,16 @@ el.chatSystem.addEventListener("change", () => {
   chatSettings.system = el.chatSystem.value;
   saveChatSettings(chatSettings);
 });
-el.chatSystemReset.addEventListener("click", () => {
+// 恢复默认 System Prompt（直接绑定 + 事件委托双保险，任何情况都能点）
+function resetChatSystem() {
   chatSettings.system = CHAT_DEFAULT_SYSTEM;
-  el.chatSystem.value = CHAT_DEFAULT_SYSTEM;
+  if (el.chatSystem) el.chatSystem.value = CHAT_DEFAULT_SYSTEM;
   saveChatSettings(chatSettings);
+  showToast("已恢复默认 System Prompt ✅");
+}
+el.chatSystemReset.addEventListener("click", resetChatSystem);
+el.chatSettingsModal.addEventListener("click", (e) => {
+  if (e.target.closest("#chat-system-reset")) resetChatSystem();
 });
 
 // 选择卷子 → 挑题提问（弹窗从历史卷子中选择 / 上传文件）
@@ -2035,6 +2214,79 @@ function attachAskEvents(card, idx) {
   card.addEventListener("touchmove", touchEnd);
 }
 
+// ---------- 生成中终端面板 ----------
+const TERM_TAGS = {
+  main: "⚙️ 主模型",
+  review: "🔍 子Agent",
+  revise: "✏️ 修正",
+  memory: "📓 经验",
+  system: "💬 系统",
+  done: "✅ 完成",
+  error: "❌ 错误",
+};
+let termTimer = null;
+let termPolling = false;
+let termLastCount = 0;
+
+function openTerminal() {
+  el.termModal.style.zIndex = "200";
+  el.termModal.classList.remove("hidden");
+  termLastCount = 0;
+  el.termLog = $("term-log");
+  el.termStatus = $("term-status");
+  el.termLog.innerHTML = "";
+  if (!termPolling) {
+    termPolling = true;
+    pollProgress();
+  }
+}
+function closeTerminal() {
+  el.termModal.classList.add("hidden");
+  termPolling = false;
+}
+
+async function pollProgress() {
+  if (!termPolling) return;
+  try {
+    const res = await fetch("/api/progress/events");
+    const data = await res.json();
+    const events = data.events || [];
+    // 追加新事件
+    for (let i = termLastCount; i < events.length; i++) {
+      const ev = events[i];
+      const line = document.createElement("div");
+      line.className = "term-line " + (ev.kind || "system");
+      const t = (ev.at || "").slice(11, 19); // HH:MM:SS
+      line.innerHTML = `<span class="term-time">${t}</span><span class="term-tag ${ev.kind || "system"}">${TERM_TAGS[ev.kind] || "💬"}</span><span class="term-msg"></span>`;
+      line.querySelector(".term-msg").textContent = ev.msg || "";
+      el.termLog.appendChild(line);
+      el.termLog.scrollTop = el.termLog.scrollHeight;
+    }
+    termLastCount = events.length;
+    el.termStatus.textContent = data.busy ? ("⏳ " + (data.task || "工作中…")) : "空闲";
+    if (termPolling) setTimeout(pollProgress, 1000);
+  } catch {
+    if (termPolling) setTimeout(pollProgress, 1500);
+  }
+}
+
+// 长按 / 右键"生成"按钮 → 打开终端
+let genLongPress = null;
+el.generateBtn.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  openTerminal();
+});
+el.generateBtn.addEventListener("touchstart", () => {
+  genLongPress = setTimeout(openTerminal, 500);
+}, { passive: true });
+el.generateBtn.addEventListener("touchend", () => clearTimeout(genLongPress));
+el.generateBtn.addEventListener("touchmove", () => clearTimeout(genLongPress));
+
+el.termClose.addEventListener("click", closeTerminal);
+el.termModal.addEventListener("click", (e) => {
+  if (e.target === el.termModal) closeTerminal();
+});
+
 // ---------- 主题切换（极简黑白灰 / 彩色） ----------
 const THEME_KEY = "quiz-theme";
 
@@ -2053,5 +2305,9 @@ el.themeBtn.addEventListener("click", () => {
 applyTheme(localStorage.getItem(THEME_KEY) || "minimal"); // 默认极简黑白灰
 applyMode();
 fillSubjectTypes();
-loadProviders().then(loadProviderModels);
+updateAutoExamUI();
+loadProviders().then(() => {
+  loadProviderModels();
+  updateAutoExamUI(); // agentConfig 加载完成后刷新全 AI 联动
+});
 loadHistory();

@@ -32,6 +32,18 @@ type tavilySettings struct {
 type settingsRequest struct {
 	Providers map[string]providerSettings `json:"providers"`
 	Tavily    *tavilySettings             `json:"tavily"`
+	Agent     *agentSettings              `json:"agent,omitempty"`
+}
+
+// agentSettings 精致/快速模式与 memory 配置（*string 语义同 APIKey）。
+type agentSettings struct {
+	GenMode           *string `json:"gen_mode"`
+	GradeMode         *string `json:"grade_mode"`
+	GenReviewRounds   *int    `json:"gen_review_rounds"`
+	GradeReviewRounds *int    `json:"grade_review_rounds"`
+	GenMemoryTokens   *int    `json:"gen_memory_tokens"`
+	GradeMemoryTokens *int    `json:"grade_memory_tokens"`
+	AutoExamMode      *bool   `json:"auto_exam_mode"`
 }
 
 // HandleSettings is the PUT /api/config/providers endpoint: updates keys /
@@ -96,6 +108,40 @@ func (s *Server) HandleSettings(w http.ResponseWriter, r *http.Request) {
 	if req.Tavily != nil && req.Tavily.APIKey != nil {
 		s.cfg.Tavily.APIKey = strings.TrimSpace(*req.Tavily.APIKey)
 	}
+	// Agent 配置（精致/快速模式、轮数、memory 上限、全 AI 出卷）
+	if req.Agent != nil {
+		a := &s.cfg.Agent
+		if req.Agent.GenMode != nil && (*req.Agent.GenMode == "quick" || *req.Agent.GenMode == "refined") {
+			a.GenMode = *req.Agent.GenMode
+		}
+		if req.Agent.GradeMode != nil && (*req.Agent.GradeMode == "quick" || *req.Agent.GradeMode == "refined") {
+			a.GradeMode = *req.Agent.GradeMode
+		}
+		if req.Agent.GenReviewRounds != nil {
+			a.GenReviewRounds = clampInt(*req.Agent.GenReviewRounds, 2, 20)
+		}
+		if req.Agent.GradeReviewRounds != nil {
+			a.GradeReviewRounds = clampInt(*req.Agent.GradeReviewRounds, 2, 20)
+		}
+		if req.Agent.GenMemoryTokens != nil {
+			a.GenMemoryTokens = clampInt(*req.Agent.GenMemoryTokens, 500, 10000)
+		}
+		if req.Agent.GradeMemoryTokens != nil {
+			a.GradeMemoryTokens = clampInt(*req.Agent.GradeMemoryTokens, 500, 10000)
+		}
+		if req.Agent.AutoExamMode != nil {
+			a.AutoExamMode = *req.Agent.AutoExamMode
+		}
+		// 同步 memory 实例的上限
+		if s.memories != nil {
+			if s.memories["gen"] != nil {
+				s.memories["gen"].SetLimit(a.GenMemoryTokens)
+			}
+			if s.memories["grade"] != nil {
+				s.memories["grade"].SetLimit(a.GradeMemoryTokens)
+			}
+		}
+	}
 
 	saveErr := s.cfg.Save(s.configPath)
 	if saveErr == nil {
@@ -123,4 +169,14 @@ func BuildProviders(cfg *config.Config) map[string]provider.Provider {
 		"gemini":   provider.Gemini(cfg.Providers["gemini"]),
 		"claude":   provider.Claude(cfg.Providers["claude"]),
 	}
+}
+
+func clampInt(v, min, max int) int {
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
 }

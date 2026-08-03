@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"quiz-generator/internal/agent"
 	"quiz-generator/internal/provider"
 	"quiz-generator/internal/search"
 	"quiz-generator/internal/store"
@@ -68,7 +69,7 @@ func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求体不是有效 JSON: "+err.Error())
 		return
 	}
-	if msg := validate(&greq); msg != "" {
+	if msg := s.validate(&greq); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -107,21 +108,59 @@ func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 经验注入（快速/精致模式都读，快速只读不写）
+	if s.memories != nil && s.memories["gen"] != nil {
+		if mc, err := s.memories["gen"].Read(); err == nil && mc != "" {
+			qreq.MemoryContext = agent.BuildInjection("gen", mc, s.memories["gen"].Limit())
+		}
+	}
+
 	// 无总超时上限：Provider 内部流式接收，60s 活动检测兜底卡死。
 	// 客户端断开时 r.Context() 自动取消。
 	start := time.Now()
-	resp, err := p.GenerateQuiz(r.Context(), qreq)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+	s.recorder.Start("出题 " + greq.Level + greq.Grade + greq.Subject)
+	var resp *provider.QuizResponse
+	if s.cfg.Agent.GenMode == "refined" {
+		// 精致模式：生成 → 子 agent 审查 → 修正循环 → 经验整理
+		orch := agent.NewOrchestrator(p, s.modelOf(greq.Provider), s.cfg.Agent.GenReviewRounds, s.memories["gen"], "gen", s.recorder)
+		params := map[string]string{
+			"学段":   greq.Level + greq.Grade,
+			"学科":   greq.Subject,
+			"难度":   provider.DifficultyLabel[greq.Difficulty],
+			"题型":   strings.Join(greq.Types, ","),
+			"题目数": fmt.Sprint(greq.Count),
+		}
+		text, err := orch.RefineGen(r.Context(), provider.SystemPrompt, provider.BuildUser(qreq), params)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		parsed, perr := provider.ParseQuizJSON(text)
+		if perr != nil {
+			writeError(w, http.StatusBadGateway, "精致模式最终输出解析失败: "+perr.Error())
+			return
+		}
+		resp = parsed
+	} else {
+		s.recorder.Emit("main", "快速模式：主模型开始生成…")
+		var qerr error
+		resp, qerr = p.GenerateQuiz(r.Context(), qreq)
+		if qerr != nil {
+			s.recorder.Fail(qerr.Error())
+			writeError(w, http.StatusBadGateway, qerr.Error())
+			return
+		}
+		s.recorder.Emit("main", "快速模式生成完成")
 	}
 	log.Printf("[generate] provider=%s level=%s subject=%s count=%d took=%s",
 		greq.Provider, greq.Level, greq.Subject, greq.Count, time.Since(start).Round(time.Millisecond))
 
 	if resp == nil || len(resp.Questions) == 0 {
+		s.recorder.Fail("AI 没有返回任何题目")
 		writeError(w, http.StatusBadGateway, "AI 没有返回任何题目，请重试")
 		return
 	}
+	s.recorder.Done(fmt.Sprintf("出题完成：%d 题", len(resp.Questions)))
 
 	// 每次生成都保存卷子记录 — 即使未作答也完整记录。
 	paper := &store.Paper{
@@ -180,7 +219,7 @@ func sectionMetaFrom(sections []provider.Section) []store.SectionMeta {
 	return out
 }
 
-func validate(g *generateRequest) string {
+func (s *Server) validate(g *generateRequest) string {
 	if g.Provider == "" {
 		return "请选择 AI 厂商"
 	}
@@ -199,6 +238,10 @@ func validate(g *generateRequest) string {
 	if !validDifficulties[g.Difficulty] {
 		g.Difficulty = "medium"
 	}
+	// 全 AI 出卷：count=0 表示 AI 自主决定题量与分值
+	if g.Count == 0 && s.cfg.Agent.AutoExamMode {
+		g.Count = -1
+	}
 	switch g.Mode {
 	case "practice":
 		for _, t := range g.Types {
@@ -211,10 +254,13 @@ func validate(g *generateRequest) string {
 				return "无效的学科专有题型: " + st
 			}
 		}
-		if g.Count < 1 || g.Count > 20 {
+		if g.Count != -1 && (g.Count < 1 || g.Count > 20) {
 			return "题目数量需在 1-20 之间"
 		}
 	case "exam":
+		if g.Count == -1 {
+			break // 全 AI：跳过题型配置校验（AI 自主决定题型/题量/分值）
+		}
 		var total int
 		for _, tc := range g.TypeConfig {
 			if tc.Count <= 0 {

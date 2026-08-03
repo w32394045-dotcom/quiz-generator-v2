@@ -1,0 +1,69 @@
+package agent
+
+import (
+	"sync"
+	"time"
+)
+
+// ProgressEvent 生成/批改过程中的一条实时日志事件。
+type ProgressEvent struct {
+	At   time.Time `json:"at"`
+	Kind string    `json:"kind"` // system/main/review/revise/memory/done/error
+	Msg  string    `json:"msg"`
+}
+
+// ProgressRecorder 线程安全的环形事件缓冲（单用户工具，全局一份）。
+type ProgressRecorder struct {
+	mu     sync.Mutex
+	events []ProgressEvent
+	busy   bool
+	task   string
+}
+
+func NewProgressRecorder() *ProgressRecorder {
+	return &ProgressRecorder{}
+}
+
+// Emit 追加一条事件（环形截断保留最近 300 条）。
+func (r *ProgressRecorder) Emit(kind, msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ProgressEvent{At: time.Now(), Kind: kind, Msg: msg})
+	if len(r.events) > 300 {
+		r.events = r.events[len(r.events)-300:]
+	}
+}
+
+// Start 标记任务开始。
+func (r *ProgressRecorder) Start(task string) {
+	r.mu.Lock()
+	r.busy = true
+	r.task = task
+	r.mu.Unlock()
+	r.Emit("system", "任务开始："+task)
+}
+
+// Done 标记任务结束。
+func (r *ProgressRecorder) Done(msg string) {
+	r.Emit("done", msg)
+	r.mu.Lock()
+	r.busy = false
+	r.mu.Unlock()
+}
+
+// Fail 标记任务失败。
+func (r *ProgressRecorder) Fail(msg string) {
+	r.Emit("error", "任务失败："+msg)
+	r.mu.Lock()
+	r.busy = false
+	r.mu.Unlock()
+}
+
+// Snapshot 返回全部事件与当前状态。
+func (r *ProgressRecorder) Snapshot() ([]ProgressEvent, bool, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]ProgressEvent, len(r.events))
+	copy(out, r.events)
+	return out, r.busy, r.task
+}

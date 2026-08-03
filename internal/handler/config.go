@@ -39,6 +39,18 @@ func validateAPIKey(k string) string {
 type providersResponse struct {
 	Providers []providerInfo `json:"providers"`
 	Tavily    bool           `json:"tavily"`
+	Agent     agentInfo      `json:"agent"`
+}
+
+// agentInfo 前端设置面板读取的 agent 配置。
+type agentInfo struct {
+	GenMode           string `json:"gen_mode"`
+	GradeMode         string `json:"grade_mode"`
+	GenReviewRounds   int    `json:"gen_review_rounds"`
+	GradeReviewRounds int    `json:"grade_review_rounds"`
+	GenMemoryTokens   int    `json:"gen_memory_tokens"`
+	GradeMemoryTokens int    `json:"grade_memory_tokens"`
+	AutoExamMode      bool   `json:"auto_exam_mode"`
 }
 
 var providerLabels = map[string]string{
@@ -53,7 +65,19 @@ var providerLabels = map[string]string{
 func (s *Server) HandleProviders(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	resp := providersResponse{Tavily: s.tavily.Available()}
+	a := s.cfg.Agent
+	resp := providersResponse{
+		Tavily: s.tavily.Available(),
+		Agent: agentInfo{
+			GenMode:           a.GenMode,
+			GradeMode:         a.GradeMode,
+			GenReviewRounds:   a.GenReviewRounds,
+			GradeReviewRounds: a.GradeReviewRounds,
+			GenMemoryTokens:   a.GenMemoryTokens,
+			GradeMemoryTokens: a.GradeMemoryTokens,
+			AutoExamMode:      a.AutoExamMode,
+		},
+	}
 	for name, p := range s.providers {
 		cfg := s.cfg.Providers[name]
 		info := providerInfo{

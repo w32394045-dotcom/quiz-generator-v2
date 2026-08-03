@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"quiz-generator/internal/agent"
 	"quiz-generator/internal/config"
 	"quiz-generator/internal/handler"
 	"quiz-generator/internal/search"
@@ -50,7 +51,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化会话存储失败: %v", err)
 	}
-	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers, chats)
+	memories := map[string]*agent.Memory{
+		"gen":   agent.NewMemory(os.Getenv("QUIZ_MEMORY_DIR"), "gen", cfg.Agent.GenMemoryTokens),
+		"grade": agent.NewMemory(os.Getenv("QUIZ_MEMORY_DIR"), "grade", cfg.Agent.GradeMemoryTokens),
+	}
+	recorder := agent.NewProgressRecorder()
+	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers, chats, memories, recorder)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.HandleHealth)
@@ -69,6 +75,9 @@ func main() {
 	mux.HandleFunc("POST /api/chat/sessions", srv.HandleChatSessionSave)
 	mux.HandleFunc("GET /api/chat/sessions/{id}", srv.HandleChatSessionGet)
 	mux.HandleFunc("DELETE /api/chat/sessions/{id}", srv.HandleChatSessionDelete)
+	mux.HandleFunc("GET /api/memory/status", srv.HandleMemoryStatus)
+	mux.HandleFunc("POST /api/memory/compress/{type}", srv.HandleMemoryCompress)
+	mux.HandleFunc("GET /api/progress/events", srv.HandleProgressEvents)
 
 	// Serve embedded web assets.
 	webSub, err := fs.Sub(webFS, "web")

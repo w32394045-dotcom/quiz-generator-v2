@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sync"
 
+	"quiz-generator/internal/agent"
 	"quiz-generator/internal/config"
 	"quiz-generator/internal/provider"
 	"quiz-generator/internal/search"
@@ -19,9 +20,11 @@ type Server struct {
 	tavily     *search.Client
 	papers     *store.Store
 	chats      *store.ChatStore
+	memories   map[string]*agent.Memory // gen / grade 经验文件
+	recorder   *agent.ProgressRecorder  // 生成/批改实时进度
 }
 
-func NewServer(cfg *config.Config, configPath string, providers map[string]provider.Provider, tavily *search.Client, papers *store.Store, chats *store.ChatStore) *Server {
+func NewServer(cfg *config.Config, configPath string, providers map[string]provider.Provider, tavily *search.Client, papers *store.Store, chats *store.ChatStore, memories map[string]*agent.Memory, recorder *agent.ProgressRecorder) *Server {
 	return &Server{
 		cfg:        cfg,
 		configPath: configPath,
@@ -29,6 +32,8 @@ func NewServer(cfg *config.Config, configPath string, providers map[string]provi
 		tavily:     tavily,
 		papers:     papers,
 		chats:      chats,
+		memories:   memories,
+		recorder:   recorder,
 	}
 }
 

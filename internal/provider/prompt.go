@@ -31,7 +31,12 @@ JSON 格式（唯一允许的输出格式）:
 // BuildUser returns the user message for a quiz request.
 func BuildUser(req *QuizRequest) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("请生成 %d 道%s难度", req.QuestionCount, DifficultyLabel[req.Difficulty]))
+	if req.QuestionCount > 0 {
+		sb.WriteString(fmt.Sprintf("请生成 %d 道%s难度", req.QuestionCount, DifficultyLabel[req.Difficulty]))
+	} else {
+		// 全 AI 自主决定：题量 30 以内、极限 50（除非用户明确要求大量出题）
+		sb.WriteString(fmt.Sprintf("请自主决定题量（控制在 30 道以内，极限不超过 50 道；除非用户明确要求出大量题目）与每题分值，生成%s难度", DifficultyLabel[req.Difficulty]))
+	}
 	if req.CustomDesc != "" {
 		// 自定义描述优先级最高
 		if d := levelWithGrade(req); d != "" {
@@ -72,6 +77,9 @@ func BuildUser(req *QuizRequest) string {
 	sb.WriteString("\n\n请直接输出符合格式要求的 JSON。")
 	if req.SearchContext != "" {
 		sb.WriteString("\n\n以下是参考资料，题目内容可以引用其中的事实，并在对应题目的 source 字段标注来源标题：\n" + req.SearchContext)
+	}
+	if req.MemoryContext != "" {
+		sb.WriteString("\n\n" + req.MemoryContext)
 	}
 	return sb.String()
 }
@@ -182,6 +190,9 @@ func BuildGradeUser(req *GradeRequest) string {
 		fmt.Fprintf(&sb, "学生答案: %s\n\n", ans)
 	}
 	sb.WriteString("请逐题批改并输出符合格式要求的 JSON。")
+	if req.MemoryContext != "" {
+		sb.WriteString("\n\n" + req.MemoryContext)
+	}
 	return sb.String()
 }
 

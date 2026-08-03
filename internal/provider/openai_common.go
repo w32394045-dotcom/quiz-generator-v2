@@ -230,6 +230,11 @@ func (p *openaiCompatible) chatStream(ctx context.Context, msgs []chatMessage, f
 	})
 }
 
+// JSONChat 单轮强制 JSON 输出（agent 编排器主模型调用）。
+func (p *openaiCompatible) JSONChat(ctx context.Context, system, user string) (string, error) {
+	return p.chat(ctx, system, user)
+}
+
 // ChatStream implements free-form streaming chat (no JSON enforcement).
 func (p *openaiCompatible) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
 	msgs := make([]chatMessage, 0, len(messages)+1)

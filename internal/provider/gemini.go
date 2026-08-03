@@ -213,6 +213,11 @@ func (p *gemini) geminiStream(ctx context.Context, contents []geminiContent, sys
 	})
 }
 
+// JSONChat 单轮强制 JSON 输出（agent 编排器主模型调用）。
+func (p *gemini) JSONChat(ctx context.Context, system, user string) (string, error) {
+	return p.chat(ctx, system, user)
+}
+
 // ChatStream implements free-form streaming chat (no JSON enforcement).
 func (p *gemini) ChatStream(ctx context.Context, messages []ChatMessage, system string, opts ChatOptions) error {
 	contents := make([]geminiContent, 0, len(messages))

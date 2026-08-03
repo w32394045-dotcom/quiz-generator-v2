@@ -10,8 +10,8 @@
       "model": "claude-sonnet-4-5-20250901"
     },
     "deepseek": {
-      "api_key": "sk-REPLACED-PLACEHOLDER",
-      "base_url": "https://api.deepseek.com",
+      "api_key": "mock-key",
+      "base_url": "http://127.0.0.1:9999",
       "model": "deepseek-v4-flash"
     },
     "gemini": {
@@ -29,5 +29,14 @@
     "api_key": "",
     "base_url": "https://api.tavily.com",
     "max_results": 5
+  },
+  "agent": {
+    "gen_mode": "refined",
+    "grade_mode": "quick",
+    "gen_review_rounds": 2,
+    "grade_review_rounds": 2,
+    "gen_memory_tokens": 3000,
+    "grade_memory_tokens": 3000,
+    "auto_exam_mode": false
   }
 }
