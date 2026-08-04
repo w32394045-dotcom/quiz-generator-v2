@@ -91,6 +91,7 @@ const el = {
   chatPaperModalList: $("chat-paper-modal-list"),
   askMenu: $("ask-menu"),
   askMenuItem: $("ask-menu-item"),
+  chatResizer: $("chat-resizer"),
   termWindow: $("term-window"),
   termTitlebar: $("term-titlebar"),
   termClose: $("term-close"),
@@ -1745,16 +1746,75 @@ async function buildChatModelSelect() {
   }
 }
 
+const isPC = () => window.innerWidth >= 1200;
+
+// PC 侧栏：容器左边距跟随对话栏宽度
+function syncChatLayout() {
+  const w = el.chatModal.classList.contains("hidden") ? 0 : el.chatModal.offsetWidth;
+  document.documentElement.style.setProperty("--chat-w", w + "px");
+}
+
 function openChat() {
   el.chatModal.classList.remove("hidden");
+  if (isPC()) {
+    const w = parseInt(localStorage.getItem("quiz-chat-w") || "380", 10);
+    el.chatModal.style.width = Math.min(w, 660) + "px";
+    syncChatLayout();
+  }
   buildChatModelSelect();
   loadChatSessionList();
   if (!chatSession) newChatSession();
   el.chatInput.focus();
 }
-function closeChat() { el.chatModal.classList.add("hidden"); }
+function closeChat() {
+  el.chatModal.classList.add("hidden");
+  syncChatLayout();
+}
 
-el.chatBtn.addEventListener("click", openChat);
+// PC：聊天按钮切换侧栏；移动端：打开全屏
+el.chatBtn.addEventListener("click", () => {
+  if (isPC()) {
+    el.chatModal.classList.toggle("hidden");
+    syncChatLayout();
+    if (!el.chatModal.classList.contains("hidden")) {
+      const w = parseInt(localStorage.getItem("quiz-chat-w") || "380", 10);
+      el.chatModal.style.width = Math.min(w, 660) + "px";
+      buildChatModelSelect();
+      loadChatSessionList();
+      if (!chatSession) newChatSession();
+    }
+    return;
+  }
+  openChat();
+});
+
+// 分割线拖动调整对话栏宽度（PC）
+function initChatResizer() {
+  const rz = el.chatResizer;
+  if (!rz) return;
+  let dragging = false, startX = 0, startW = 0;
+  rz.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    startX = e.clientX;
+    startW = el.chatModal.offsetWidth;
+    rz.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  rz.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const w = Math.max(300, Math.min(660, startW + (e.clientX - startX)));
+    el.chatModal.style.width = w + "px";
+    syncChatLayout();
+  });
+  const up = () => {
+    if (!dragging) return;
+    dragging = false;
+    localStorage.setItem("quiz-chat-w", String(el.chatModal.offsetWidth));
+  };
+  rz.addEventListener("pointerup", up);
+  rz.addEventListener("pointercancel", up);
+}
+initChatResizer();
 el.chatClose.addEventListener("click", closeChat);
 el.chatNew.addEventListener("click", () => { newChatSession(); loadChatSessionList(); });
 
@@ -2344,8 +2404,8 @@ async function pollProgress() {
       lastStreamKey = "";
       el.termStream.classList.remove("active");
       el.termCot.classList.remove("active");
-      if (!el.termStream.textContent || el.termStream.textContent === "等待任务…") {
-        el.termStream.textContent = "等待任务…";
+      if (!el.termStream.textContent || el.termStream.textContent === "等待任务…" || el.termStream.textContent === "⏳ 任务进行中…") {
+        el.termStream.textContent = data.busy ? "⏳ 任务进行中…（当前步骤无实时输出）" : "等待任务…";
         el.termCot.textContent = "（思考链未开启）";
       }
     }

@@ -234,6 +234,66 @@ func (o *Orchestrator) reviewWithStream(ctx context.Context, reviewer *Reviewer,
 	return feedback, err
 }
 
+// QuickGen 快速出题：带实时流记录 + 2 次重试（快速模式用）。
+func (o *Orchestrator) QuickGen(ctx context.Context, system, user string) (string, error) {
+	o.rec("main", "主模型开始生成…")
+	var text string
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if attempt > 0 {
+			o.rec("main", fmt.Sprintf("生成重试 %d/2（上次：%v）", attempt, err))
+		}
+		text, err = o.jsonChat(ctx, "生成", system, user)
+		if err != nil {
+			continue
+		}
+		if _, perr := provider.ParseQuizJSON(text); perr != nil {
+			err = perr
+			continue
+		}
+		break
+	}
+	if err != nil {
+		o.rec("error", "生成失败："+err.Error())
+		return "", err
+	}
+	o.rec("main", "生成完成")
+	return text, nil
+}
+
+// QuickGrade 快速批改：带实时流记录 + 2 次重试。
+func (o *Orchestrator) QuickGrade(ctx context.Context, system, user string) (string, error) {
+	o.rec("main", "主模型开始批改…")
+	var text string
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if attempt > 0 {
+			o.rec("main", fmt.Sprintf("批改重试 %d/2（上次：%v）", attempt, err))
+		}
+		text, err = o.jsonChat(ctx, "批改", system, user)
+		if err != nil {
+			continue
+		}
+		if _, perr := provider.ParseGradeJSON(text); perr != nil {
+			err = perr
+			continue
+		}
+		break
+	}
+	if err != nil {
+		o.rec("error", "批改失败："+err.Error())
+		return "", err
+	}
+	o.rec("main", "批改完成")
+	return text, nil
+}
+
 // JSONChat 主模型强制 JSON 调用（同 provider 默认模型）。
 func (o *Orchestrator) JSONChat(ctx context.Context, system, user string) (string, error) {
 	return o.Provider.JSONChat(ctx, system, user)
