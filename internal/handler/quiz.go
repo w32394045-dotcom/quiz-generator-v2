@@ -40,6 +40,7 @@ type generateRequest struct {
 	TypeConfig   []provider.TypeConfig `json:"type_config"`  // 试卷模式题型配置
 	Difficulty   string                `json:"difficulty"`
 	UseSearch    bool                  `json:"use_search"`
+	Agent        *agentSettings        `json:"agent,omitempty"` // 请求级工作流配置（多用户隔离）
 }
 
 type generateResponse struct {
@@ -69,10 +70,28 @@ func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求体不是有效 JSON: "+err.Error())
 		return
 	}
-	if msg := s.validate(&greq); msg != "" {
+	// 请求级 agent 配置覆盖全局默认：每个用户（浏览器）携带自己的工作流
+	// 设置（精致/快速、轮数、memory 上限），A 用精致、B 用快速互不打架。
+	ag := s.cfg.Agent
+	if greq.Agent != nil {
+		if greq.Agent.GenMode != nil && (*greq.Agent.GenMode == "quick" || *greq.Agent.GenMode == "refined") {
+			ag.GenMode = *greq.Agent.GenMode
+		}
+		if greq.Agent.GenReviewRounds != nil {
+			ag.GenReviewRounds = clampInt(*greq.Agent.GenReviewRounds, 2, 20)
+		}
+		if greq.Agent.GenMemoryTokens != nil {
+			ag.GenMemoryTokens = clampInt(*greq.Agent.GenMemoryTokens, 500, 10000)
+		}
+		if greq.Agent.AutoExamMode != nil {
+			ag.AutoExamMode = *greq.Agent.AutoExamMode
+		}
+	}
+	if msg := s.validate(&greq, ag.AutoExamMode); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	recorder := s.recorderFor(r)
 
 	// Snapshot provider/tavily under lock (settings may hot-reload).
 	s.mu.RLock()
@@ -98,31 +117,39 @@ func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Optional Tavily research pass.
+	// 搜索状态对用户可见（进度终端），失败不再静默。
 	if greq.UseSearch && tavily.Available() {
+		recorder.Emit("system", "🔍 联网搜索中…（Tavily）")
 		results, err := tavily.Search(r.Context(), provider.BuildSearchQuery(qreq))
 		if err != nil {
-			// Search is an enhancement, not a hard dependency: log and continue.
+			recorder.Emit("error", "联网搜索失败："+err.Error()+"（本次将仅用模型自身知识出题）")
 			log.Printf("tavily search failed: %v", err)
 		} else {
 			qreq.SearchContext = search.FormatResults(results)
+			if qreq.SearchContext != "" {
+				recorder.Emit("system", fmt.Sprintf("✅ 联网搜索完成：%d 条资料已注入提示词", len(results)))
+			} else {
+				recorder.Emit("system", "⚠️ 联网搜索完成但没有可用结果，本次仅用模型自身知识")
+			}
 		}
 	}
 
 	// 经验注入（快速/精致模式都读，快速只读不写）
 	if s.memories != nil && s.memories["gen"] != nil {
 		if mc, err := s.memories["gen"].Read(); err == nil && mc != "" {
-			qreq.MemoryContext = agent.BuildInjection("gen", mc, s.memories["gen"].Limit())
+			qreq.MemoryContext = agent.BuildInjection("gen", mc, ag.GenMemoryTokens)
 		}
 	}
 
 	// 无总超时上限：Provider 内部流式接收，60s 活动检测兜底卡死。
 	// 客户端断开时 r.Context() 自动取消。
 	start := time.Now()
-	s.recorder.Start("出题 " + greq.Level + greq.Grade + greq.Subject)
+	recorder.Start("出题 " + greq.Level + greq.Grade + greq.Subject)
 	var resp *provider.QuizResponse
-	if s.cfg.Agent.GenMode == "refined" {
+	if ag.GenMode == "refined" {
 		// 精致模式：生成 → 子 agent 审查 → 修正循环 → 经验整理
-		orch := agent.NewOrchestrator(p, s.modelOf(greq.Provider), s.cfg.Agent.GenReviewRounds, s.memories["gen"], "gen", s.recorder)
+		orch := agent.NewOrchestrator(p, s.modelOf(greq.Provider), ag.GenReviewRounds, s.memories["gen"], "gen", recorder)
+		orch.SearchContext = qreq.SearchContext // 修正轮保留联网资料
 		params := map[string]string{
 			"学段":   greq.Level + greq.Grade,
 			"学科":   greq.Subject,
@@ -132,35 +159,37 @@ func (s *Server) HandleGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		text, err := orch.RefineGen(r.Context(), provider.SystemPrompt, provider.BuildUser(qreq), params)
 		if err != nil {
+			recorder.Fail(err.Error())
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		parsed, perr := provider.ParseQuizJSON(text)
 		if perr != nil {
+			recorder.Fail("精致模式最终输出解析失败: " + perr.Error())
 			writeError(w, http.StatusBadGateway, "精致模式最终输出解析失败: "+perr.Error())
 			return
 		}
 		resp = parsed
 	} else {
-		s.recorder.Emit("main", "快速模式：主模型开始生成…")
+		recorder.Emit("main", "快速模式：主模型开始生成…")
 		var qerr error
 		resp, qerr = p.GenerateQuiz(r.Context(), qreq)
 		if qerr != nil {
-			s.recorder.Fail(qerr.Error())
+			recorder.Fail(qerr.Error())
 			writeError(w, http.StatusBadGateway, qerr.Error())
 			return
 		}
-		s.recorder.Emit("main", "快速模式生成完成")
+		recorder.Emit("main", "快速模式生成完成")
 	}
-	log.Printf("[generate] provider=%s level=%s subject=%s count=%d took=%s",
-		greq.Provider, greq.Level, greq.Subject, greq.Count, time.Since(start).Round(time.Millisecond))
+	log.Printf("[generate] user=%s provider=%s level=%s subject=%s count=%d took=%s",
+		userID(r), greq.Provider, greq.Level, greq.Subject, greq.Count, time.Since(start).Round(time.Millisecond))
 
 	if resp == nil || len(resp.Questions) == 0 {
-		s.recorder.Fail("AI 没有返回任何题目")
+		recorder.Fail("AI 没有返回任何题目")
 		writeError(w, http.StatusBadGateway, "AI 没有返回任何题目，请重试")
 		return
 	}
-	s.recorder.Done(fmt.Sprintf("出题完成：%d 题", len(resp.Questions)))
+	recorder.Done(fmt.Sprintf("出题完成：%d 题", len(resp.Questions)))
 
 	// 每次生成都保存卷子记录 — 即使未作答也完整记录。
 	paper := &store.Paper{
@@ -219,7 +248,7 @@ func sectionMetaFrom(sections []provider.Section) []store.SectionMeta {
 	return out
 }
 
-func (s *Server) validate(g *generateRequest) string {
+func (s *Server) validate(g *generateRequest, autoExam bool) string {
 	if g.Provider == "" {
 		return "请选择 AI 厂商"
 	}
@@ -239,7 +268,7 @@ func (s *Server) validate(g *generateRequest) string {
 		g.Difficulty = "medium"
 	}
 	// 全 AI 出卷：count=0 表示 AI 自主决定题量与分值
-	if g.Count == 0 && s.cfg.Agent.AutoExamMode {
+	if g.Count == 0 && autoExam {
 		g.Count = -1
 	}
 	switch g.Mode {

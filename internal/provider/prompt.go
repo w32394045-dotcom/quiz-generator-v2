@@ -26,7 +26,11 @@ JSON 格式（唯一允许的输出格式）:
 - id 从 1 开始连续编号（整套试卷模式按大题顺序全局连续编号）
 - 题目必须贴合指定学段的认知水平，难度符合要求
 - 答案必须准确无误，解析必须与答案一致
-- LaTeX 公式必须规范：上下标用花括号（如 $x_{1}$、$x^{2}$），括号严格配对（如 \left\{ ... \right\} 或 \{ ... \}），禁止输出残缺的 { } 或 _ ^ 后缺内容的写法`
+- LaTeX 公式必须规范：上下标用花括号（如 $x_{1}$、$x^{2}$），括号严格配对（如 \left\{ ... \right\} 或 \{ ... \}），禁止输出残缺的 { } 或 _ ^ 后缺内容的写法
+
+联网搜索规则（动态状态，每次请求由用户消息中的标记决定）:
+- 当用户消息包含【已联网搜索】标记和参考资料块时，代表你已通过实时网络搜索获得最新资料。你必须优先采用资料中的真实事实、数据、时政与最新信息；时效性内容（最新政策、科技进展、新闻事件、当前数据）必须取材于资料，不得凭记忆编造；资料不足时可结合自身知识补充，但不得与资料矛盾；并在每道用了资料的题目 source 字段填写来源标题。
+- 当用户消息没有【已联网搜索】标记时，代表本次未联网（或未检索到资料），你只能使用自身知识出题，不得声称联网或编造最新信息。`
 
 // BuildUser returns the user message for a quiz request.
 func BuildUser(req *QuizRequest) string {
@@ -76,7 +80,7 @@ func BuildUser(req *QuizRequest) string {
 	fmt.Fprintf(&sb, "\n\n输出数量硬约束：questions 数组长度必须严格等于 %d 道，id 从 1 连续编号；大短文类题型（完形填空、阅读理解等）1 道题 = 1 篇完整短文（短文和全部小题写在同一道题内），严禁把一篇短文拆成多道题。", req.QuestionCount)
 	sb.WriteString("\n\n请直接输出符合格式要求的 JSON。")
 	if req.SearchContext != "" {
-		sb.WriteString("\n\n以下是参考资料，题目内容可以引用其中的事实，并在对应题目的 source 字段标注来源标题：\n" + req.SearchContext)
+		sb.WriteString("\n\n【已联网搜索】你已通过实时网络搜索获得以下参考资料（编号[1]…[N]，来源 URL 已附）。出题时优先使用这些资料中的真实事实与最新数据，涉及时效性的内容必须以此为准；在 source 字段填写资料来源标题（如 [3] 标题）。\n\n" + req.SearchContext)
 	}
 	if req.MemoryContext != "" {
 		sb.WriteString("\n\n" + req.MemoryContext)
@@ -197,17 +201,30 @@ func BuildGradeUser(req *GradeRequest) string {
 }
 
 // BuildSearchQuery builds a Tavily search query from the request.
+// 尽量具体：学科 + 学段 + 难度 + 题型 + 自定义描述，提升结果相关性，
+// 让 AI 有真正可用的资料（相关性低是"感觉没联网"的重要原因）。
 func BuildSearchQuery(req *QuizRequest) string {
-	if req.CustomDesc != "" {
-		return req.CustomDesc
-	}
 	subject := req.Subject
 	if subject == "" {
 		subject = "综合"
 	}
-	parts := []string{subject, "知识点"}
-	if d := levelWithGrade(req); d != "" {
-		parts = append(parts, d)
+	var parts []string
+	if req.CustomDesc != "" {
+		// 自定义描述通常最具体（如"2026年政府工作报告要点"）
+		parts = append(parts, req.CustomDesc)
+	} else {
+		parts = append(parts, subject, "知识点")
+		if d := levelWithGrade(req); d != "" {
+			parts = append(parts, d)
+		}
+	}
+	if req.Mode == "exam" {
+		parts = append(parts, "试卷")
+	} else if t := req.QuestionType; t != "" && t != "mixed" {
+		parts = append(parts, typeName(strings.Split(t, ",")[0]))
+	}
+	if diff := DifficultyLabel[req.Difficulty]; diff != "" && diff != "中等" {
+		parts = append(parts, diff+"难度")
 	}
 	return strings.Join(parts, " ")
 }

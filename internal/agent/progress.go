@@ -21,7 +21,7 @@ type StreamSnapshot struct {
 	Since time.Time `json:"since"`
 }
 
-// ProgressRecorder 线程安全的环形事件缓冲（单用户工具，全局一份）。
+// ProgressRecorder 线程安全的环形事件缓冲（单用户工具，每人一份）。
 type ProgressRecorder struct {
 	mu       sync.Mutex
 	events   []ProgressEvent
@@ -29,9 +29,78 @@ type ProgressRecorder struct {
 	task     string
 	streamOn bool
 	stream   StreamSnapshot
+	lastSeen time.Time // 最近访问时间（registry 清理用）
 }
 
 const maxStreamLen = 4000 // 单条流缓冲上限（字符），超出截断保留尾部
+
+// ProgressRegistry 按用户 ID 分桶的进度记录器集合。
+// 多设备（手机/电脑）并发使用同一服务器时，每个浏览器有独立 X-User-Id，
+// 各自的任务进度/状态/实时流互不串扰（此前全局单例互相覆盖=“串联”）。
+// 无用户标识的请求归入 "default" 桶（兼容旧客户端）。
+type ProgressRegistry struct {
+	mu      sync.Mutex
+	recs    map[string]*ProgressRecorder
+	ttl     time.Duration // 空闲超时，超时无访问的桶被清理
+	stopCh  chan struct{}
+}
+
+// 默认桶在 2 小时无人访问后清理（事件缓冲很小，主要是防止用户无限累积）。
+const registryDefaultTTL = 2 * time.Hour
+
+func NewProgressRegistry() *ProgressRegistry {
+	rg := &ProgressRegistry{
+		recs:   make(map[string]*ProgressRecorder),
+		ttl:    registryDefaultTTL,
+		stopCh: make(chan struct{}),
+	}
+	go rg.cleanupLoop()
+	return rg
+}
+
+// For 返回指定用户的记录器（懒创建）。无 ID 归 "default"。
+func (rg *ProgressRegistry) For(userID string) *ProgressRecorder {
+	if userID == "" {
+		userID = "default"
+	}
+	rg.mu.Lock()
+	defer rg.mu.Unlock()
+	r, ok := rg.recs[userID]
+	if !ok {
+		r = &ProgressRecorder{}
+		rg.recs[userID] = r
+	}
+	r.lastSeen = time.Now()
+	return r
+}
+
+// cleanupLoop 周期清理空闲桶（每 5 分钟一次，防内存无限增长）。
+func (rg *ProgressRegistry) cleanupLoop() {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			rg.cleanup()
+		case <-rg.stopCh:
+			return
+		}
+	}
+}
+
+func (rg *ProgressRegistry) cleanup() {
+	now := time.Now()
+	rg.mu.Lock()
+	for id, r := range rg.recs {
+		if id == "default" {
+			continue // 默认桶常驻
+		}
+		if now.Sub(r.lastSeen) > rg.ttl {
+			delete(rg.recs, id)
+		}
+	}
+	rg.mu.Unlock()
+}
 
 func NewProgressRecorder() *ProgressRecorder {
 	return &ProgressRecorder{}

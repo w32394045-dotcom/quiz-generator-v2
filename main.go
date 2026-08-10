@@ -55,8 +55,9 @@ func main() {
 		"gen":   agent.NewMemory(os.Getenv("QUIZ_MEMORY_DIR"), "gen", cfg.Agent.GenMemoryTokens),
 		"grade": agent.NewMemory(os.Getenv("QUIZ_MEMORY_DIR"), "grade", cfg.Agent.GradeMemoryTokens),
 	}
-	recorder := agent.NewProgressRecorder()
-	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers, chats, memories, recorder)
+	// 进度记录器按用户分桶（手机/电脑并发互不串扰）
+	recorders := agent.NewProgressRegistry()
+	srv := handler.NewServer(cfg, cfgPathResolved, providers, tavily, papers, chats, memories, recorders)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.HandleHealth)
@@ -78,6 +79,17 @@ func main() {
 	mux.HandleFunc("GET /api/memory/status", srv.HandleMemoryStatus)
 	mux.HandleFunc("POST /api/memory/compress/{type}", srv.HandleMemoryCompress)
 	mux.HandleFunc("GET /api/progress/events", srv.HandleProgressEvents)
+
+	// 聊天独立页面（同一应用，独立全屏视图）
+	mux.HandleFunc("GET /chat", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(webFS, "web/index.html")
+		if err != nil {
+			http.Error(w, "页面加载失败", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(data)
+	})
 
 	// Serve embedded web assets.
 	webSub, err := fs.Sub(webFS, "web")

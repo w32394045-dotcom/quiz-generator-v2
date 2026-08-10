@@ -15,7 +15,10 @@ import (
 const sseIdleTimeout = 60 * time.Second
 
 // readSSE 读取 Server-Sent Events 流（data: 行），对每条 data 调用 onData。
-// 每收到一行都会重置活动计时；超过 sseIdleTimeout 没有数据视为模型卡死。
+// 活动检测只从"第一个数据行"开始计时：思考模式/服务端排队时模型可能
+// 几十秒到几分钟才吐第一个字节，此时报"输出中断"会误杀正常请求
+// （此前 60s idle 从连接建立起就计时，正是"连接 AI 特别慢/老失败"的元凶）。
+// 流开始后，每收到一行都会重置活动计时；超过 sseIdleTimeout 无数据视为卡死。
 func readSSE(ctx context.Context, r io.Reader, idle time.Duration, onData func(string) error) error {
 	lines := make(chan string, 16)
 	done := make(chan error, 1)
@@ -32,12 +35,21 @@ func readSSE(ctx context.Context, r io.Reader, idle time.Duration, onData func(s
 		done <- sc.Err()
 	}()
 
-	timer := time.NewTimer(idle)
-	defer timer.Stop()
+	// 首包前 timerCh 为 nil：nil channel 在 select 中永不就绪，故只等
+	// lines/done/ctx；收到第一个数据行后才创建 idle 计时器并启用检测。
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	// handle processes one line; returns stop=true on [DONE].
 	handle := func(line string) (bool, error) {
-		resetTimer(timer, idle)
+		if timer != nil {
+			resetTimer(timer, idle)
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, ":") {
 			return false, nil
@@ -46,6 +58,11 @@ func readSSE(ctx context.Context, r io.Reader, idle time.Duration, onData func(s
 			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 			if data == "[DONE]" {
 				return true, nil
+			}
+			// 首个数据行到达 → 流已开始，从此启用活动检测
+			if timer == nil {
+				timer = time.NewTimer(idle)
+				timerCh = timer.C
 			}
 			return false, onData(data)
 		}
@@ -81,7 +98,7 @@ func readSSE(ctx context.Context, r io.Reader, idle time.Duration, onData func(s
 			}
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-timer.C:
+		case <-timerCh:
 			return fmt.Errorf("模型输出中断（超过 %s 未收到数据，可能已卡死）", idle)
 		}
 	}

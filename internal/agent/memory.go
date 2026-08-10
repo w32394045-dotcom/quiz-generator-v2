@@ -5,14 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Memory 管理出题/批改的经验文件（memory/gen-memory.md / grade-memory.md）。
 type Memory struct {
-	dir   string // memory 目录
-	kind  string // gen / grade
-	limit int    // token 上限（500-10000）
+	mu    sync.Mutex // 序列化 读→改→写 全过程（多用户并发精致任务防止互相覆盖丢经验）
+	dir   string     // memory 目录
+	kind  string     // gen / grade
+	limit int        // token 上限（500-10000）
 }
 
 func NewMemory(dir, kind string, limit int) *Memory {
@@ -84,6 +86,11 @@ func (m *Memory) Limit() int { return m.limit }
 
 // SetLimit 更新上限。
 func (m *Memory) SetLimit(limit int) { m.limit = limit }
+
+// Lock/Unlock 供 updateMemory 的 读→改→写 全过程加锁，
+// 防止多用户并发精致任务互相覆盖（共享经验文件，数据不隔离）。
+func (m *Memory) Lock()   { m.mu.Lock() }
+func (m *Memory) Unlock() { m.mu.Unlock() }
 
 // BuildInjection 构建注入系统提示词的经验块（含保护约束）。
 // memoryContent 为空时返回空串（不注入）。

@@ -1,5 +1,24 @@
 "use strict";
 
+// ---------- 用户身份（多用户隔离） ----------
+// 每个浏览器首次访问生成一个随机 ID 存 localStorage。后端按 X-User-Id
+// 分桶任务进度/状态：手机与电脑同时出题互不串扰。数据（卷子记录）仍共享。
+const USER_ID = (() => {
+  let id = localStorage.getItem("quiz-user-id");
+  if (!id) {
+    id = "u-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem("quiz-user-id", id);
+  }
+  return id;
+})();
+
+// 统一 fetch：自动携带用户身份头（所有请求生效）
+async function apiFetch(url, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  headers.set("X-User-Id", USER_ID);
+  return fetch(url, Object.assign({}, opts, { headers }));
+}
+
 // ---------- element shortcuts ----------
 const $ = (id) => document.getElementById(id);
 
@@ -91,7 +110,7 @@ const el = {
   chatPaperModalList: $("chat-paper-modal-list"),
   askMenu: $("ask-menu"),
   askMenuItem: $("ask-menu-item"),
-  chatResizer: $("chat-resizer"),
+  bubbles: $("bubbles"),
   termWindow: $("term-window"),
   termTitlebar: $("term-titlebar"),
   termClose: $("term-close"),
@@ -201,10 +220,16 @@ el.examBlock.addEventListener("input", updateExamTotal);
 // ---------- provider / subject wiring ----------
 async function loadProviders() {
   try {
-    const res = await fetch("/api/config/providers");
+    const res = await apiFetch("/api/config/providers");
     const data = await res.json();
     if (data && Array.isArray(data.providers)) providerCache = data.providers; // 供聊天模型下拉复用
-    if (data && data.agent) agentConfig = data.agent;
+    // AI 工作流配置：服务器全局值作默认，本设备 localStorage 覆盖（多用户隔离）
+    const localAgent = JSON.parse(localStorage.getItem("quiz-agent-config") || "null");
+    if (localAgent && data.agent) {
+      agentConfig = Object.assign({}, data.agent, localAgent);
+    } else {
+      agentConfig = (data && data.agent) || localAgent;
+    }
     el.provider.innerHTML = "";
     const configured = data.providers.filter((p) => p.configured);
     const list = configured.length ? configured : data.providers;
@@ -219,6 +244,8 @@ async function loadProviders() {
     if (data.tavily) {
       el.searchHint.textContent = "已连接 Tavily，搜索最新资料增强题目";
       el.searchHint.style.color = "var(--good)";
+      // 联网搜索默认开启（用户偏好记本机 localStorage）
+      el.useSearch.checked = localStorage.getItem("quiz-use-search") !== "0";
     } else {
       el.searchHint.textContent = "Tavily 未配置，仅使用 AI 自身知识";
       el.useSearch.checked = false;
@@ -325,6 +352,8 @@ function collectParams() {
     custom_desc: el.customDesc.value.trim(),
     difficulty: getDifficulty(),
     use_search: el.useSearch.checked,
+    // 联网偏好随请求携带：后端若发现 Tavily 已配置而前端没勾选，
+    // 也会按本字段处理；未配置时前端禁用该选项
   };
   const autoExam = !!(agentConfig && agentConfig.auto_exam_mode);
   if (mode === "exam") {
@@ -358,6 +387,15 @@ function collectParams() {
     const st = [...el.subjectTypes.querySelectorAll("input:checked")].map((c) => c.value);
     if (st.length) body.subject_types = st;
   }
+  // 每用户工作流配置随请求携带（精致/快速、轮数、memory 上限、全 AI 出卷），
+  // 后端按请求级覆盖全局：本设备设精致、另一台设快速，互不打架
+  const ag = agentConfig || {};
+  body.agent = {
+    gen_mode: ag.gen_mode || "quick",
+    gen_review_rounds: ag.gen_review_rounds || 3,
+    gen_memory_tokens: ag.gen_memory_tokens || 3000,
+    auto_exam_mode: !!ag.auto_exam_mode,
+  };
   return body;
 }
 
@@ -370,10 +408,13 @@ async function generate(isRefresh) {
     showError(e.message);
     return;
   }
+  // 自动弹出进度终端：出题全程实时显示 主模型/子Agent/修正/经验 输出，
+  // 不再需要长按/右键（精致模式动辄数分钟，看不到进度会以为卡死）
+  openTerminal();
 
   setLoading(true, isRefresh ? "🔄 正在刷新一张新卷子..." : null);
   try {
-    const res = await fetch("/api/generate", {
+    const res = await apiFetch("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -609,13 +650,24 @@ async function submitGrade() {
   grading = true;
   el.gradeBtn.disabled = true;
   el.gradeBtn.querySelector(".btn-text").textContent = "AI 正在批改...";
+  openTerminal(); // 批改也实时显示进度（精批模式有子Agent审查循环）
 
   const answers = currentPaper.questions.map((q, i) => currentPaper.answers[i] || "");
+  // 每用户批改工作流配置（精批/快速、轮数、memory 上限）随请求携带
+  const ag = agentConfig || {};
   try {
-    const res = await fetch("/api/grade", {
+    const res = await apiFetch("/api/grade", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paper_id: paperID, answers }),
+      body: JSON.stringify({
+        paper_id: paperID,
+        answers,
+        agent: {
+          grade_mode: ag.grade_mode || "quick",
+          grade_review_rounds: ag.grade_review_rounds || 2,
+          grade_memory_tokens: ag.grade_memory_tokens || 3000,
+        },
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -1043,7 +1095,7 @@ el.settingsModal.addEventListener("click", (e) => {
 async function openSettings() {
   let data;
   try {
-    const res = await fetch("/api/config/providers");
+    const res = await apiFetch("/api/config/providers");
     data = await res.json();
   } catch {
     showError("加载设置失败");
@@ -1102,7 +1154,7 @@ async function openSettings() {
       btn.disabled = true;
       btn.textContent = "获取中...";
       try {
-        const res = await fetch("/api/models/" + sp.key);
+        const res = await apiFetch("/api/models/" + sp.key);
         const data = await res.json();
         if (!res.ok) {
           showError(data.error || "获取模型列表失败");
@@ -1201,19 +1253,8 @@ el.settingsSave.addEventListener("click", async () => {
     }
   });
 
-  // AI 工作流配置
-  body.agent = {
-    gen_mode: el.agentGenMode.value,
-    grade_mode: el.agentGradeMode.value,
-    gen_review_rounds: parseInt(el.agentGenRounds.value, 10),
-    grade_review_rounds: parseInt(el.agentGradeRounds.value, 10),
-    gen_memory_tokens: parseInt(el.agentGenMem.value, 10),
-    grade_memory_tokens: parseInt(el.agentGradeMem.value, 10),
-    auto_exam_mode: el.agentAutoExam.checked,
-  };
-
   try {
-    const res = await fetch("/api/config/providers", {
+    const res = await apiFetch("/api/config/providers", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -1223,11 +1264,23 @@ el.settingsSave.addEventListener("click", async () => {
       showError(data.error || "保存失败");
       return;
     }
+    // AI 工作流配置（精致/快速模式、轮数、memory 上限）存本设备 localStorage：
+    // 每用户独立，A 用精致、B 用快速互不影响（不写服务器全局 config）。
+    // 注意：先于 loadProviders() 保存，loadProviders 里会合并全局默认 + 本地覆盖。
+    localStorage.setItem("quiz-agent-config", JSON.stringify({
+      gen_mode: el.agentGenMode.value,
+      grade_mode: el.agentGradeMode.value,
+      gen_review_rounds: parseInt(el.agentGenRounds.value, 10) || 3,
+      grade_review_rounds: parseInt(el.agentGradeRounds.value, 10) || 2,
+      gen_memory_tokens: parseInt(el.agentGenMem.value, 10) || 3000,
+      grade_memory_tokens: parseInt(el.agentGradeMem.value, 10) || 3000,
+      auto_exam_mode: el.agentAutoExam.checked,
+    }));
+    agentConfig = JSON.parse(localStorage.getItem("quiz-agent-config"));
     el.settingsModal.classList.add("hidden");
-    if (data && data.agent) agentConfig = data.agent;
     await loadProviders();
     updateAutoExamUI();
-    showToast("设置已保存并生效 ✅");
+    showToast("设置已保存 ✅（AI 工作流仅本设备生效，API Key/模型全局生效）");
   } catch (err) {
     showError("网络错误: " + err.message);
   }
@@ -1252,7 +1305,7 @@ function fillAgentSettingsUI() {
 
 async function refreshMemoryStatus() {
   try {
-    const res = await fetch("/api/memory/status");
+    const res = await apiFetch("/api/memory/status");
     const data = await res.json();
     if (data.gen) {
       el.agentGenMemCur.textContent = data.gen.tokens;
@@ -1272,7 +1325,7 @@ async function refreshMemoryStatus() {
 async function compressMemory(kind) {
   try {
     showToast("正在压缩经验，请稍候...");
-    const res = await fetch("/api/memory/compress/" + kind, { method: "POST" });
+    const res = await apiFetch("/api/memory/compress/" + kind, { method: "POST" });
     const data = await res.json();
     if (!res.ok) {
       showError(data.error || "压缩失败");
@@ -1336,7 +1389,7 @@ function backupMsg(msg) {
 el.backupExport.addEventListener("click", async () => {
   el.backupExport.disabled = true;
   try {
-    const res = await fetch("/api/backup");
+    const res = await apiFetch("/api/backup");
     if (!res.ok) {
       showError((await res.json()).error || "导出失败");
       return;
@@ -1367,7 +1420,7 @@ el.backupFile.addEventListener("change", async () => {
   if (!file) return;
   try {
     const text = await file.text();
-    const res = await fetch("/api/backup", {
+    const res = await apiFetch("/api/backup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: text,
@@ -1387,7 +1440,7 @@ el.backupFile.addEventListener("change", async () => {
 // ---------- 卷子记录 ----------
 async function loadHistory() {
   try {
-    const res = await fetch("/api/papers");
+    const res = await apiFetch("/api/papers");
     const data = await res.json();
     renderHistory(data.papers || []);
   } catch {
@@ -1425,7 +1478,7 @@ function renderHistory(papers) {
 
 async function openPaper(id) {
   try {
-    const res = await fetch("/api/papers/" + id);
+    const res = await apiFetch("/api/papers/" + id);
     if (!res.ok) {
       showError((await res.json()).error || "打开卷子失败");
       return;
@@ -1511,7 +1564,7 @@ function setGroupValue(id, value) {
 async function deletePaper(id, rowEl) {
   if (!confirm("确定删除这张卷子记录吗？")) return;
   try {
-    const res = await fetch("/api/papers/" + id, { method: "DELETE" });
+    const res = await apiFetch("/api/papers/" + id, { method: "DELETE" });
     if (res.ok) {
       rowEl.remove();
       showToast("已删除卷子记录 🗑️");
@@ -1655,7 +1708,7 @@ async function loadProviderModels() {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
-      const res = await fetch(`/api/models/${p.name}`, { signal: ctrl.signal });
+      const res = await apiFetch(`/api/models/${p.name}`, { signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) return null;
       const data = await res.json();
@@ -1720,7 +1773,7 @@ async function buildChatModelSelect() {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
-      const res = await fetch("/api/config/providers", { signal: ctrl.signal });
+      const res = await apiFetch("/api/config/providers", { signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
@@ -1746,21 +1799,8 @@ async function buildChatModelSelect() {
   }
 }
 
-const isPC = () => window.innerWidth >= 1200;
-
-// PC 侧栏：容器左边距跟随对话栏宽度
-function syncChatLayout() {
-  const w = el.chatModal.classList.contains("hidden") ? 0 : el.chatModal.offsetWidth;
-  document.documentElement.style.setProperty("--chat-w", w + "px");
-}
-
 function openChat() {
   el.chatModal.classList.remove("hidden");
-  if (isPC()) {
-    const w = parseInt(localStorage.getItem("quiz-chat-w") || "380", 10);
-    el.chatModal.style.width = Math.min(w, 660) + "px";
-    syncChatLayout();
-  }
   buildChatModelSelect();
   loadChatSessionList();
   if (!chatSession) newChatSession();
@@ -1768,53 +1808,17 @@ function openChat() {
 }
 function closeChat() {
   el.chatModal.classList.add("hidden");
-  syncChatLayout();
 }
 
-// PC：聊天按钮切换侧栏；移动端：打开全屏
+// 聊天按钮：全屏打开/关闭（电脑端与移动端一致）
 el.chatBtn.addEventListener("click", () => {
-  if (isPC()) {
-    el.chatModal.classList.toggle("hidden");
-    syncChatLayout();
-    if (!el.chatModal.classList.contains("hidden")) {
-      const w = parseInt(localStorage.getItem("quiz-chat-w") || "380", 10);
-      el.chatModal.style.width = Math.min(w, 660) + "px";
-      buildChatModelSelect();
-      loadChatSessionList();
-      if (!chatSession) newChatSession();
-    }
-    return;
+  if (el.chatModal.classList.contains("hidden")) {
+    openChat();
+  } else {
+    closeChat();
   }
-  openChat();
 });
 
-// 分割线拖动调整对话栏宽度（PC）
-function initChatResizer() {
-  const rz = el.chatResizer;
-  if (!rz) return;
-  let dragging = false, startX = 0, startW = 0;
-  rz.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    startX = e.clientX;
-    startW = el.chatModal.offsetWidth;
-    rz.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  });
-  rz.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const w = Math.max(300, Math.min(660, startW + (e.clientX - startX)));
-    el.chatModal.style.width = w + "px";
-    syncChatLayout();
-  });
-  const up = () => {
-    if (!dragging) return;
-    dragging = false;
-    localStorage.setItem("quiz-chat-w", String(el.chatModal.offsetWidth));
-  };
-  rz.addEventListener("pointerup", up);
-  rz.addEventListener("pointercancel", up);
-}
-initChatResizer();
 el.chatClose.addEventListener("click", closeChat);
 el.chatNew.addEventListener("click", () => { newChatSession(); loadChatSessionList(); });
 
@@ -1866,7 +1870,7 @@ async function sendChatMessage(content) {
   const ctrl = new AbortController();
   const chatTimer = setTimeout(() => ctrl.abort(), 180000);
   try {
-    const res = await fetch("/api/chat", {
+    const res = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: ctrl.signal,
@@ -1956,7 +1960,7 @@ async function saveChatSession() {
       messages: chatSession.messages,
       paper_id: chatPaper && chatPaper.id,
     };
-    const res = await fetch("/api/chat/sessions", {
+    const res = await apiFetch("/api/chat/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -1973,7 +1977,7 @@ async function saveChatSession() {
 // 会话历史列表
 async function loadChatSessionList() {
   try {
-    const res = await fetch("/api/chat/sessions");
+    const res = await apiFetch("/api/chat/sessions");
     const data = await res.json();
     el.chatSessionList.innerHTML = "";
     (data.sessions || []).forEach((s) => {
@@ -1989,7 +1993,7 @@ async function loadChatSessionList() {
       item.querySelector(".sess-del").addEventListener("click", async (e) => {
         e.stopPropagation();
         if (!confirm("删除这个会话？")) return;
-        await fetch("/api/chat/sessions/" + s.id, { method: "DELETE" });
+        await apiFetch("/api/chat/sessions/" + s.id, { method: "DELETE" });
         if (chatSession && chatSession.id === s.id) newChatSession();
         loadChatSessionList();
       });
@@ -2000,7 +2004,7 @@ async function loadChatSessionList() {
 
 async function openChatSession(id) {
   try {
-    const res = await fetch("/api/chat/sessions/" + id);
+    const res = await apiFetch("/api/chat/sessions/" + id);
     if (!res.ok) return;
     const s = await res.json();
     chatSession = {
@@ -2119,7 +2123,7 @@ el.chatUseCurrent.addEventListener("click", openChatPaperModal);
 
 async function openChatPaperModal() {
   try {
-    const res = await fetch("/api/papers");
+    const res = await apiFetch("/api/papers");
     const data = await res.json();
     const list = data.papers || [];
     const listEl = el.chatPaperModalList;
@@ -2148,7 +2152,7 @@ el.chatPaperModal.addEventListener("click", (e) => {
 
 async function loadChatPaper(id) {
   try {
-    const res = await fetch("/api/papers/" + id);
+    const res = await apiFetch("/api/papers/" + id);
     if (!res.ok) throw new Error("HTTP " + res.status);
     const p = await res.json();
     if (!p.questions || !p.questions.length) throw new Error("该卷子没有题目");
@@ -2364,7 +2368,7 @@ let lastStreamKey = ""; // 流会话标识（kind+since），变化时清空显�
 async function pollProgress() {
   if (!termPolling) return;
   try {
-    const res = await fetch("/api/progress/events");
+    const res = await apiFetch("/api/progress/events");
     const data = await res.json();
     const events = data.events || [];
     // 追加新事件
@@ -2464,8 +2468,36 @@ document.addEventListener("click", (e) => {
   }
 });
 
+// 樱花主题动态气泡：4 个超大模糊色块（blob），缓慢游动 + 呼吸缩放
+function initBubbles() {
+  if (!el.bubbles) return;
+  ["b1", "b2", "b3", "b4"].forEach((c) => {
+    const s = document.createElement("span");
+    s.className = c;
+    el.bubbles.appendChild(s);
+  });
+}
+
+// 滑块填充：已覆盖部分淡粉（JS 同步 --fill 百分比）
+function updateSliderFill(slider) {
+  const min = parseFloat(slider.min) || 0;
+  const max = parseFloat(slider.max) || 100;
+  const pct = ((parseFloat(slider.value) - min) / (max - min)) * 100;
+  slider.style.setProperty("--fill", pct + "%");
+}
+document.querySelectorAll("input[type=range]").forEach((s) => {
+  updateSliderFill(s);
+  s.addEventListener("input", () => updateSliderFill(s));
+});
+
+// 独立聊天页（/chat）：隐藏主内容，自动全屏打开聊天
+if (location.pathname === "/chat") {
+  document.body.classList.add("chat-page");
+}
+
 // ---------- init ----------
 applyTheme(localStorage.getItem(THEME_KEY) || "classic"); // 默认经典蓝
+initBubbles();
 applyMode();
 fillSubjectTypes();
 updateAutoExamUI();

@@ -12,8 +12,9 @@ import (
 )
 
 type gradeRequest struct {
-	PaperID string   `json:"paper_id"` // 卷子 ID（前端生成后带回）
-	Answers []string `json:"answers"`  // 用户作答，下标与题目对应
+	PaperID string        `json:"paper_id"` // 卷子 ID（前端生成后带回）
+	Answers []string      `json:"answers"`  // 用户作答，下标与题目对应
+	Agent   *agentSettings `json:"agent,omitempty"` // 请求级工作流配置（多用户隔离）
 }
 
 type gradeResponse struct {
@@ -61,22 +62,37 @@ func (s *Server) HandleGrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 请求级 agent 配置覆盖全局默认（同出题：每人自己的工作流模式互不打架）
+	ag := s.cfg.Agent
+	if greq.Agent != nil {
+		if greq.Agent.GradeMode != nil && (*greq.Agent.GradeMode == "quick" || *greq.Agent.GradeMode == "refined") {
+			ag.GradeMode = *greq.Agent.GradeMode
+		}
+		if greq.Agent.GradeReviewRounds != nil {
+			ag.GradeReviewRounds = clampInt(*greq.Agent.GradeReviewRounds, 2, 20)
+		}
+		if greq.Agent.GradeMemoryTokens != nil {
+			ag.GradeMemoryTokens = clampInt(*greq.Agent.GradeMemoryTokens, 500, 10000)
+		}
+	}
+	recorder := s.recorderFor(r)
+
 	greqAI := &provider.GradeRequest{Questions: paper.Questions, Answers: greq.Answers}
 	// 经验注入（批改也读经验）
 	if s.memories != nil && s.memories["grade"] != nil {
 		if mc, err := s.memories["grade"].Read(); err == nil && mc != "" {
-			greqAI.MemoryContext = agent.BuildInjection("grade", mc, s.memories["grade"].Limit())
+			greqAI.MemoryContext = agent.BuildInjection("grade", mc, ag.GradeMemoryTokens)
 		}
 	}
 	// 无总超时上限：Provider 内部流式接收，60s 活动检测兜底卡死。
 	ctx := r.Context()
 
 	start := time.Now()
-	s.recorder.Start("批改 " + paper.Subject)
+	recorder.Start("批改 " + paper.Subject)
 	var result *provider.GradeResult
-	if s.cfg.Agent.GradeMode == "refined" {
+	if ag.GradeMode == "refined" {
 		// 精批模式：批改 → 子 agent 审查 → 修正循环 → 经验整理
-		orch := agent.NewOrchestrator(p, s.modelOf(paper.Provider), s.cfg.Agent.GradeReviewRounds, s.memories["grade"], "grade", s.recorder)
+		orch := agent.NewOrchestrator(p, s.modelOf(paper.Provider), ag.GradeReviewRounds, s.memories["grade"], "grade", recorder)
 		params := map[string]string{
 			"学段": paper.Level + paper.Grade,
 			"学科": paper.Subject,
@@ -84,25 +100,27 @@ func (s *Server) HandleGrade(w http.ResponseWriter, r *http.Request) {
 		}
 		text, err := orch.RefineGrade(ctx, provider.GradeSystemPrompt, provider.BuildGradeUser(greqAI), params)
 		if err != nil {
+			recorder.Fail(err.Error())
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		parsed, perr := provider.ParseGradeJSON(text)
 		if perr != nil {
+			recorder.Fail("精批模式最终输出解析失败: " + perr.Error())
 			writeError(w, http.StatusBadGateway, "精批模式最终输出解析失败: "+perr.Error())
 			return
 		}
 		result = parsed
 	} else {
-		s.recorder.Emit("main", "快速批改：主模型开始批改…")
+		recorder.Emit("main", "快速批改：主模型开始批改…")
 		var qerr error
 		result, qerr = p.GradeQuiz(ctx, greqAI)
 		if qerr != nil {
-			s.recorder.Fail(qerr.Error())
+			recorder.Fail(qerr.Error())
 			writeError(w, http.StatusBadGateway, qerr.Error())
 			return
 		}
-		s.recorder.Emit("main", "快速批改完成")
+		recorder.Emit("main", "快速批改完成")
 	}
 	// 整套试卷模式：以试卷标注的每题分值为满分，修正 AI 可能的分值漂移。
 	if paper.ExamMode {
@@ -123,9 +141,9 @@ func (s *Server) HandleGrade(w http.ResponseWriter, r *http.Request) {
 		result.TotalScore = total
 		result.MaxScore = max
 	}
-	log.Printf("[grade] paper=%s provider=%s questions=%d took=%s",
-		paper.ID, paper.Provider, len(paper.Questions), time.Since(start).Round(time.Millisecond))
-	s.recorder.Done(fmt.Sprintf("批改完成：%d 题", len(result.Items)))
+	log.Printf("[grade] user=%s paper=%s provider=%s questions=%d took=%s",
+		userID(r), paper.ID, paper.Provider, len(paper.Questions), time.Since(start).Round(time.Millisecond))
+	recorder.Done(fmt.Sprintf("批改完成：%d 题", len(result.Items)))
 
 	// Persist answers + grade onto the paper record.
 	paper.Answers = greq.Answers

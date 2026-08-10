@@ -18,6 +18,7 @@ type Orchestrator struct {
 	Memory    *Memory
 	Kind      string // gen / grade
 	Recorder  *ProgressRecorder // 实时进度（可为 nil）
+	SearchContext string // 联网搜索资料（修正轮保留，防止修正时丢掉资料来源）
 }
 
 func NewOrchestrator(p provider.Provider, model string, rounds int, mem *Memory, kind string, recorder *ProgressRecorder) *Orchestrator {
@@ -121,6 +122,9 @@ func (o *Orchestrator) RefineGen(ctx context.Context, firstSystem, firstUser str
 %s
 
 修正后输出完整 JSON，不要输出解释。`, feedback)
+		if o.SearchContext != "" {
+			reviseUser += "\n\n【已联网搜索资料】修正时请继续依据这些资料（首稿的联网来源），source 字段保持标注来源标题：\n" + o.SearchContext
+		}
 		text, err = o.jsonChat(ctx, fmt.Sprintf("修正轮 %d", round), firstSystem, reviseUser)
 		if err != nil {
 			log.Printf("[agent] 修正轮 %d 失败: %v", round, err)
@@ -301,10 +305,14 @@ func (o *Orchestrator) JSONChat(ctx context.Context, system, user string) (strin
 
 // updateMemory 用主模型把旧经验 + 全部审查反馈整理为完整新经验文件。
 // 保护约束内置于 Prompt：合并同类、不丢旧经验、控制 token。
+// 全程持有 Memory 锁：多用户并发精致任务共享同一经验文件，
+// 若无锁则 读→改→写 竞态会导致后写覆盖先写、丢失一方经验。
 func (o *Orchestrator) updateMemory(ctx context.Context, output string, reviewLog []string) {
 	if o.Memory == nil {
 		return
 	}
+	o.Memory.Lock()
+	defer o.Memory.Unlock()
 	old, err := o.Memory.Read()
 	if err != nil {
 		log.Printf("[agent] 读取经验失败: %v", err)

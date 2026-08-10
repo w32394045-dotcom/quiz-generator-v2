@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestReadSSE_Normal(t *testing.T) {
 	}
 }
 
-// 卡死检测：超过 idle 时间没有数据 → 报"模型输出中断"。
+// 卡死检测：流开始（收到首个数据行）后超过 idle 时间没有数据 → 报"模型输出中断"。
 type stuckReader struct{}
 
 func (stuckReader) Read(p []byte) (int, error) {
@@ -32,8 +33,15 @@ func (stuckReader) Read(p []byte) (int, error) {
 }
 
 func TestReadSSE_IdleTimeout(t *testing.T) {
+	// 先给一个数据行（流已开始），之后不再写入 → idle 检测应触发
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() {
+		pw.Write([]byte("data: {\"a\":1}\n\n"))
+		// 保持打开但不写：模拟模型中途卡死
+	}()
 	start := time.Now()
-	err := readSSE(context.Background(), stuckReader{}, 300*time.Millisecond, func(string) error { return nil })
+	err := readSSE(context.Background(), pr, 300*time.Millisecond, func(string) error { return nil })
 	if err == nil {
 		t.Fatal("卡死的流应报错")
 	}
@@ -42,6 +50,27 @@ func TestReadSSE_IdleTimeout(t *testing.T) {
 	}
 	if time.Since(start) > 3*time.Second {
 		t.Errorf("idle 超时检测过慢: %v", time.Since(start))
+	}
+}
+
+// 首包前挂起（模型思考/服务端排队期，可长达数分钟）：不触发 idle 超时，
+// 只能由 ctx 取消终止。这是修复前误杀正常请求的场景（60s idle 从连接起计时）。
+func TestReadSSE_FirstByteNoTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(1500 * time.Millisecond) // 远超 idle 时长，但首包未到不应报超时
+		cancel()
+	}()
+	start := time.Now()
+	err := readSSE(ctx, stuckReader{}, 300*time.Millisecond, func(string) error { return nil })
+	if err == nil {
+		t.Fatal("ctx 取消应返回错误")
+	}
+	if !strings.Contains(err.Error(), "context canceled") {
+		t.Errorf("应报 context canceled, got: %v", err)
+	}
+	if time.Since(start) < 1*time.Second {
+		t.Errorf("首包前不应触发 idle 超时（%.1fs 就返回了）", time.Since(start).Seconds())
 	}
 }
 

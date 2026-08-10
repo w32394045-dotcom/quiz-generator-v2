@@ -6,7 +6,7 @@
 <title>AI 出题系统</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=22">
+<link rel="stylesheet" href="/static/style.css?v=33">
 <script>
   window.MathJax = {
     tex: {
@@ -34,6 +34,8 @@
 <script defer src="/static/mathjax/tex-svg.js?v=1"></script>
 </head>
 <body>
+
+<div id="bubbles" class="bubbles" aria-hidden="true"></div>
 
 <div class="container">
   <header class="header">
@@ -221,6 +223,15 @@
       <p id="error-msg" class="error hidden"></p>
     </section>
 
+        <!-- ============ 卷子记录（左栏内，随左栏整体滚动） ============ -->
+    <section id="history" class="card history-card hidden">
+      <div class="history-head">
+        <h2>📚 卷子记录 <span id="history-count" class="meta"></span></h2>
+        <span class="hint">每次出题都会自动保存，未作答也会记录</span>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+
     </div>
     <div class="layout-right">
     <!-- ============ 结果区 ============ -->
@@ -245,15 +256,6 @@
       </div>
     </section>
     </div>
-
-        <!-- ============ 卷子记录（左栏） ============ -->
-    <section id="history" class="card history-card hidden">
-      <div class="history-head">
-        <h2>📚 卷子记录 <span id="history-count" class="meta"></span></h2>
-        <span class="hint">每次出题都会自动保存，未作答也会记录</span>
-      </div>
-      <div id="history-list" class="history-list"></div>
-    </section>
 
   </main>
 
@@ -360,7 +362,6 @@
 
 <!-- ============ AI 聊天 ============ -->
 <div id="chat-modal" class="chat-modal hidden">
-  <div id="chat-resizer" class="chat-resizer" title="拖动调整宽度"></div>
   <div class="chat-box">
     <div class="chat-head">
       <button id="chat-history-btn" class="btn-ghost" title="会话历史">📚</button>
@@ -453,6 +454,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script defer src="/static/vendor/html2pdf.bundle.min.js?v=1"></script>
-<script src="/static/app.js?v=19"></script>
+<script src="/static/app.js?v=33"></script>
 </body>
 </html>

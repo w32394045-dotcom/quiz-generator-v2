@@ -1040,20 +1040,33 @@ mjx-container[display="true"] {
 @media (min-width: 1025px) {
   .layout {
     grid-template-columns: 430px 1fr;
-    grid-template-areas: "left right" "hist right";
+    grid-template-areas: "left right";
+    /* 首页占满整屏：header ~80px + footer ~60px + 上下 padding */
+    min-height: calc(100vh - 170px);
   }
-  .layout-left { grid-area: left; position: sticky; top: 16px; }
+  /* 左栏（出题控制台 + 卷子记录）整体 sticky：占满视口高度、
+     内容超高时左栏内部滚动，卷子记录永远在控制台下方，不再重叠 */
+  .layout-left {
+    grid-area: left;
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-right: 6px;
+  }
+  .layout-left #history { margin-top: 20px; }
   .layout-right { grid-area: right; min-width: 0; }
-  #history { grid-area: hist; }
 }
 @media (max-width: 1024px) {
   .layout {
     grid-template-columns: 1fr;
-    grid-template-areas: "left" "right" "hist";
+    grid-template-areas: "left" "right";
   }
   .layout-left { grid-area: left; }
   .layout-right { grid-area: right; }
-  #history { grid-area: hist; margin-top: 0; }
+  .layout-left #history { margin-top: 20px; }
 }
 
 .form-section { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px dashed var(--line); }
@@ -1084,43 +1097,8 @@ body.theme-minimal .section-head { background: #4c4c4c; }
 body.theme-minimal .q-num { background: #e7e7e4; color: #565656; }
 body.theme-minimal .history-status.graded { background: #ececea; color: #4c4c4c; }
 
-/* ============ PC 侧栏模式：AI 对话常驻左栏 + 可拖动分割线 ============ */
-@media (min-width: 1200px) {
-  .chat-modal {
-    position: fixed;
-    left: 0; top: 0; bottom: 0;
-    width: 380px;
-    background: var(--bg);
-    z-index: 60;
-    border-right: 1px solid var(--line);
-    box-shadow: none;
-    display: flex;
-    animation: none;
-  }
-  .chat-modal.hidden { display: none; }
-  .chat-box { max-width: none; width: 100%; height: 100%; }
-  .chat-drawer { top: 0; }
-  .container {
-    max-width: none;
-    margin-left: calc(var(--chat-w, 0px) + 24px);
-    margin-right: 24px;
-    transition: margin-left .25s var(--ease), margin-right .25s var(--ease);
-  }
-  .chat-resizer {
-    position: absolute;
-    right: -3px; top: 0; bottom: 0;
-    width: 7px;
-    cursor: col-resize;
-    z-index: 70;
-    touch-action: none;
-  }
-  .chat-resizer:hover, .chat-resizer:active {
-    background: var(--accent-soft);
-  }
-}
-@media (max-width: 1199px) {
-  .chat-resizer { display: none; }
-}
+/* 聊天在电脑端同样全屏（不再使用右侧栏模式），
+   基础样式见上方 .chat-modal（position: fixed; inset: 0）。 */
 
 /* ============ 极简激进模式：去卡片、无边无际 ============ */
 body.theme-minimal .card,
@@ -1292,3 +1270,207 @@ body.theme-sakura .total-badge { color: #b05f84; }
 body.theme-sakura .type-config .tc-enable { color: #2a2a2a; }
 body.theme-sakura .subject-type-chip,
 body.theme-sakura .math-only label { color: #2a2a2a; }
+
+/* ============ 修正：极简设置栏恢复底色 ============ */
+body.theme-minimal .set-provider {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 13px 15px;
+}
+body.theme-minimal .modal-box { background: var(--card); }
+
+/* ============ 修正：樱花题型设置版块（淡紫+浅粉白，无玫瑰色） ============ */
+body.theme-sakura .type-config {
+  background: #ffeef2;              /* 浅粉白（不透明，半透明在蓝底会显蓝） */
+  border-color: #f2d5dc;
+}
+body.theme-sakura .type-config .tc-enable input,
+body.theme-sakura #type-checks input,
+body.theme-sakura #subject-types input,
+body.theme-sakura .check-group input,
+body.theme-sakura .tc-on,
+body.theme-sakura .math-only input,
+body.theme-sakura input[type="checkbox"],
+body.theme-sakura input[type="radio"] {
+  accent-color: #d3d1ff !important;   /* 淡紫勾选 */
+}
+body.theme-sakura .slider {
+  accent-color: #d3d1ff !important;
+}
+body.theme-sakura .slider::-webkit-slider-runnable-track {
+  background: #ffe8e8;               /* 浅粉白轨道 */
+}
+body.theme-sakura .slider::-webkit-slider-thumb {
+  background: #d3d1ff !important;     /* 淡紫滑块头 */
+  border-color: #ffffff;
+}
+body.theme-sakura .slider::-moz-range-track { background: #ffe8e8; }
+body.theme-sakura .slider::-moz-range-thumb { background: #d3d1ff !important; border-color: #fff; }
+body.theme-sakura .tc-count,
+body.theme-sakura .tc-score {
+  background: #ffffff;
+  border-color: #f2d5dc;
+}
+body.theme-sakura .tc-count:focus,
+body.theme-sakura .tc-score:focus {
+  border-color: #d3d1ff;
+  box-shadow: 0 0 0 3px rgba(211, 209, 255, .2);
+}
+
+/* ============ 樱花修正：文字柔和 + 滑块轨道淡紫 + 动态气泡 ============ */
+/* 题型区文字：去纯黑，用柔和深紫灰 */
+body.theme-sakura .check-group label { color: #4a4454; }
+body.theme-sakura .type-config .tc-enable { color: #d98ea6; }
+body.theme-sakura .math-only label { color: #4a4454; }
+body.theme-sakura .field label { color: #4a4454; }
+body.theme-sakura #count-val { color: #7a6f8a; }
+
+/* 滑块轨道 → 淡紫 */
+body.theme-sakura .slider::-webkit-slider-runnable-track { background: #d3d1ff; }
+body.theme-sakura .slider::-webkit-slider-thumb {
+  background: #ffffff;
+  border: 2px solid #b8b2e8;
+}
+body.theme-sakura .slider::-moz-range-track { background: #d3d1ff; }
+body.theme-sakura .slider::-moz-range-thumb { background: #ffffff; border: 2px solid #b8b2e8; }
+
+/* 动态气泡层：4 个超大模糊色块（blob），缓慢游动 + 呼吸缩放（白底突出） */
+.bubbles { display: none; position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+body.theme-sakura .bubbles { display: block; }
+.bubbles span {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(120px);
+  opacity: .5;
+  will-change: transform;
+}
+.bubbles span.b1 {
+  width: 60vw; height: 60vw; max-width: 800px; max-height: 800px;
+  top: -20%; left: -10%;
+  background: rgba(255, 180, 200, .65);
+  animation: blobA 22s ease-in-out infinite;
+}
+.bubbles span.b2 {
+  width: 50vw; height: 50vw; max-width: 650px; max-height: 650px;
+  bottom: -15%; right: -8%;
+  background: rgba(170, 225, 195, .6);
+  animation: blobB 26s ease-in-out infinite;
+}
+.bubbles span.b3 {
+  width: 45vw; height: 45vw; max-width: 550px; max-height: 550px;
+  top: 40%; left: 30%;
+  background: rgba(165, 200, 255, .6);
+  animation: blobC 20s ease-in-out infinite;
+}
+.bubbles span.b4 {
+  width: 35vw; height: 35vw; max-width: 420px; max-height: 420px;
+  top: 55%; right: 20%;
+  background: rgba(255, 215, 195, .6);
+  animation: blobD 24s ease-in-out infinite;
+}
+@keyframes blobA {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  20% { transform: translate(60px, -40px) scale(1.08); }
+  40% { transform: translate(-20px, 50px) scale(0.94); }
+  60% { transform: translate(40px, 20px) scale(1.03); }
+  80% { transform: translate(-30px, -25px) scale(0.97); }
+}
+@keyframes blobB {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  25% { transform: translate(-50px, 30px) scale(1.06); }
+  50% { transform: translate(20px, -40px) scale(0.93); }
+  75% { transform: translate(35px, 25px) scale(1.02); }
+}
+@keyframes blobC {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  30% { transform: translate(35px, -25px) scale(1.07); }
+  60% { transform: translate(-30px, 35px) scale(0.95); }
+  85% { transform: translate(-15px, -30px) scale(1.02); }
+}
+@keyframes blobD {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  35% { transform: translate(-40px, -30px) scale(1.05); }
+  70% { transform: translate(25px, 40px) scale(0.96); }
+  90% { transform: translate(20px, -25px) scale(1.03); }
+}
+
+/* 主内容浮于气泡之上 */
+body > .container { position: relative; z-index: 1; }
+/* 樱花聊天背景半透明，气泡透出 */
+body.theme-sakura .chat-modal {
+  background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+
+
+
+/* 樱花滑块最终配色：底色淡紫、已填充区域淡粉、圆球淡粉紫边 */
+body.theme-sakura .slider { accent-color: #ffe8e8 !important; }
+body.theme-sakura .slider::-webkit-slider-thumb {
+  background: #ffe8e8 !important;
+  border: 2px solid #b8b2e8 !important;
+}
+body.theme-sakura .slider::-moz-range-thumb {
+  background: #ffe8e8 !important;
+  border: 2px solid #b8b2e8 !important;
+}
+
+/* 樱花滑块最终：渐变填充（左淡粉覆盖/右紫底色） */
+body.theme-sakura .slider {
+  accent-color: #d3d1ff;
+}
+body.theme-sakura .slider::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #ffe8e8 var(--fill, 50%), #d3d1ff var(--fill, 50%)) !important;
+  height: 4px;
+  border-radius: 999px;
+}
+body.theme-sakura .slider::-webkit-slider-thumb {
+  background: #ffe8e8 !important;
+  border: 2px solid #b8b2e8 !important;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 50%;
+}
+body.theme-sakura .slider::-moz-range-track {
+  background: linear-gradient(90deg, #ffe8e8 var(--fill, 50%), #d3d1ff var(--fill, 50%)) !important;
+  height: 4px;
+  border-radius: 999px;
+}
+body.theme-sakura .slider::-moz-range-thumb {
+  background: #ffe8e8 !important;
+  border: 2px solid #b8b2e8 !important;
+  border-radius: 50%;
+}
+
+/* ============ 聊天独立页面（/chat）：纯白全屏 ============ */
+body.chat-page .container,
+body.chat-page .theme-panel,
+body.chat-page .header { display: none !important; }
+body.chat-page {
+  background: #ffffff;
+  padding-bottom: 0;
+}
+body.chat-page .chat-modal {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  background: #ffffff;
+  display: flex !important;
+  border-right: none;
+  z-index: 10;
+  box-shadow: 0 0 40px rgba(0, 0, 0, .06);
+}
+body.chat-page .chat-modal.hidden { display: flex !important; }
+body.chat-page .chat-box { height: 100vh; max-width: none; }
+body.chat-page .chat-drawer { top: 0; }
+body.chat-page .chat-head { padding: 14px 20px; }
+body.chat-page .chat-messages { padding: 20px; max-width: 760px; width: 100%; margin: 0 auto; }
+body.chat-page .chat-tools,
+body.chat-page .chat-paper-actions,
+body.chat-page .chat-input-bar { max-width: 760px; width: 100%; margin: 0 auto; }

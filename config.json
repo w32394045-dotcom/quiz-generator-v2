@@ -10,8 +10,8 @@
       "model": "claude-sonnet-4-5-20250901"
     },
     "deepseek": {
-      "api_key": "mock-key",
-      "base_url": "http://127.0.0.1:9999",
+      "api_key": "",
+      "base_url": "https://api.deepseek.com",
       "model": "deepseek-v4-flash"
     },
     "gemini": {
